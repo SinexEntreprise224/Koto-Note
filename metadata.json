@@ -1,0 +1,6 @@
+{
+  "name": "KotoNote",
+  "description": "Lecteur musical local-first intelligent avec reconnaissance Anime, Musique et OST, paroles synchronisées, vidéos intégrées, gestion des doublons et planificateur de veille.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

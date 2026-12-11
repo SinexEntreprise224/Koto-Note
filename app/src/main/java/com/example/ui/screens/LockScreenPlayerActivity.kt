@@ -1,0 +1,540 @@
+package com.example.ui.screens
+
+import android.app.KeyguardManager
+import android.content.Intent
+import android.os.Build
+import android.os.Bundle
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
+import com.example.KotoNoteApp
+import com.example.MainActivity
+import com.example.data.local.TrackEntity
+import com.example.player.PlaybackUiState
+import com.example.ui.components.TrackCoverArt
+import com.example.ui.components.formatDurationMs
+import com.example.ui.theme.KotoNoteTheme
+import com.example.ui.theme.VinylAmber
+import kotlinx.coroutines.launch
+import java.io.File
+
+class LockScreenPlayerActivity : ComponentActivity() {
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            setShowWhenLocked(true)
+        } else {
+            @Suppress("DEPRECATION")
+            window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED)
+        }
+        super.onCreate(savedInstanceState)
+
+        val app = application as KotoNoteApp
+        app.playerController.connect()
+
+        setContent {
+            KotoNoteTheme(darkTheme = true) {
+                val playbackState by app.playerController.uiState.collectAsStateWithLifecycle()
+                val queueItems by app.repository.queueFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+                val favoriteIds by app.repository.observeFavoriteTrackIds().collectAsStateWithLifecycle(initialValue = emptySet())
+                val scope = rememberCoroutineScope()
+
+                val track = playbackState.currentTrack
+                val isFavorite = track != null && track.id in favoriteIds
+
+                LockScreenPlayerContent(
+                    playbackState = playbackState,
+                    queueTracks = queueItems.map { it.track },
+                    isFavorite = isFavorite,
+                    onOpenApp = {
+                        val keyguard = getSystemService(KeyguardManager::class.java)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && keyguard != null) {
+                            keyguard.requestDismissKeyguard(
+                                this,
+                                object : KeyguardManager.KeyguardDismissCallback() {
+                                    override fun onDismissSucceeded() {
+                                        openMainApp()
+                                    }
+                                }
+                            )
+                        } else {
+                            openMainApp()
+                        }
+                    },
+                    onToggleShuffle = { app.playerController.toggleShuffle() },
+                    onTogglePlayPause = { app.playerController.togglePlayPause() },
+                    onSkipPrevious = { app.playerController.skipPrevious() },
+                    onSkipNext = { app.playerController.skipNext() },
+                    onToggleFavorite = {
+                        track?.let { t ->
+                            scope.launch { app.repository.toggleFavoriteTrack(t.id) }
+                        }
+                    },
+                    onPlayQueueIndex = { index ->
+                        val tracks = queueItems.map { it.track }
+                        if (tracks.isNotEmpty()) {
+                            app.playerController.playTracks(tracks, index)
+                        }
+                    }
+                )
+            }
+        }
+    }
+
+    private fun openMainApp() {
+        startActivity(
+            Intent(this, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+        )
+        finish()
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun LockScreenPlayerContent(
+    playbackState: PlaybackUiState,
+    queueTracks: List<TrackEntity>,
+    isFavorite: Boolean,
+    onOpenApp: () -> Unit,
+    onToggleShuffle: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onSkipPrevious: () -> Unit,
+    onSkipNext: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onPlayQueueIndex: (Int) -> Unit
+) {
+    val track = playbackState.currentTrack
+    var showQueueSheet by remember { mutableStateOf(false) }
+    var showLyricsSheet by remember { mutableStateOf(false) }
+
+    val artModel: Any? = remember(track?.artworkLocalPath, track?.artworkRemoteUrl) {
+        val local = track?.artworkLocalPath?.let { File(it) }?.takeIf { it.exists() }
+        local ?: track?.artworkRemoteUrl
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        Color(0xFF0A0A0D),
+                        Color(0xFF14101C),
+                        Color(0xFF1B1224),
+                        Color(0xFF09090B)
+                    )
+                )
+            )
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 520.dp)
+                .align(Alignment.Center)
+                .padding(horizontal = 24.dp, vertical = 18.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            // Top "KotoNote" pill matching Samsung Music screenshot
+            Surface(
+                color = Color.Transparent,
+                shape = RoundedCornerShape(999.dp),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.42f)),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .clickable(onClick = onOpenApp)
+                    .testTag("lockscreen_app_pill")
+            ) {
+                Text(
+                    text = "KotoNote",
+                    color = Color.White,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 6.dp)
+                )
+            }
+
+            // Center large rounded artwork + title + artist
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.86f)
+                        .aspectRatio(1f)
+                        .clip(RoundedCornerShape(28.dp))
+                        .background(Color(0xFF3E3E42)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (artModel != null) {
+                        AsyncImage(
+                            model = artModel,
+                            contentDescription = track?.title ?: "Pochette",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.MusicNote,
+                            contentDescription = null,
+                            tint = Color.White,
+                            modifier = Modifier.size(112.dp)
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(22.dp))
+
+                Text(
+                    text = track?.title ?: "Aucun morceau en lecture",
+                    color = Color.White,
+                    fontSize = 21.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Spacer(Modifier.height(6.dp))
+
+                Text(
+                    text = track?.let { t ->
+                        t.artist.ifBlank { t.animeTitle ?: t.ostWorkTitle ?: "Inconnu" }
+                    } ?: "KotoNote",
+                    color = Color(0xFFB5B5BE),
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            // Playback controls & bottom bar
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(26.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = onSkipPrevious,
+                        modifier = Modifier
+                            .size(56.dp)
+                            .testTag("lockscreen_prev_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SkipPrevious,
+                            contentDescription = "Précédent",
+                            tint = Color.White,
+                            modifier = Modifier.size(34.dp)
+                        )
+                    }
+
+                    IconButton(
+                        onClick = onTogglePlayPause,
+                        modifier = Modifier
+                            .size(64.dp)
+                            .testTag("lockscreen_play_pause_btn")
+                    ) {
+                        Icon(
+                            imageVector = if (playbackState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (playbackState.isPlaying) "Pause" else "Lire",
+                            tint = Color.White,
+                            modifier = Modifier.size(40.dp)
+                        )
+                    }
+
+                    IconButton(
+                        onClick = onSkipNext,
+                        modifier = Modifier
+                            .size(56.dp)
+                            .testTag("lockscreen_next_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.SkipNext,
+                            contentDescription = "Suivant",
+                            tint = Color.White,
+                            modifier = Modifier.size(34.dp)
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(
+                        onClick = onToggleShuffle,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("lockscreen_shuffle_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Shuffle,
+                            contentDescription = "Lecture aléatoire",
+                            tint = if (playbackState.shuffleEnabled) VinylAmber else Color.White.copy(alpha = 0.78f),
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+
+                    IconButton(
+                        onClick = { showQueueSheet = true },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("lockscreen_queue_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+                            contentDescription = "File d'attente",
+                            tint = Color.White.copy(alpha = 0.85f),
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+
+                    IconButton(
+                        onClick = onToggleFavorite,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("lockscreen_favorite_btn")
+                    ) {
+                        Icon(
+                            imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                            contentDescription = if (isFavorite) "Retirer des favoris" else "Ajouter aux favoris",
+                            tint = if (isFavorite) Color(0xFFFF4D6D) else Color.White.copy(alpha = 0.85f),
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+
+                    IconButton(
+                        onClick = { showLyricsSheet = true },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("lockscreen_lyrics_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Translate,
+                            contentDescription = "Paroles",
+                            tint = if (playbackState.parsedLrcLines.isNotEmpty()) {
+                                Color.White
+                            } else {
+                                Color.White.copy(alpha = 0.45f)
+                            },
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showQueueSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showQueueSheet = false },
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "File d'attente (${queueTracks.size})",
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.Bold
+                )
+                if (queueTracks.isEmpty()) {
+                    Text(
+                        text = "Aucun morceau dans la file d'attente.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 18.dp)
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(340.dp)
+                    ) {
+                        itemsIndexed(queueTracks, key = { idx, item -> "${idx}_${item.id}" }) { index, qTrack ->
+                            val isCurrent = qTrack.id == track?.id
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(
+                                        if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                        else Color.Transparent
+                                    )
+                                    .clickable {
+                                        onPlayQueueIndex(index)
+                                        showQueueSheet = false
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                TrackCoverArt(track = qTrack, size = 44.dp, cornerRadius = 10.dp)
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = qTrack.title,
+                                        fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (isCurrent) VinylAmber else Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = qTrack.artist.ifBlank { qTrack.animeTitle ?: qTrack.ostWorkTitle ?: "Inconnu" },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Text(
+                                    text = formatDurationMs(qTrack.durationMs),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+        }
+    }
+
+    if (showLyricsSheet) {
+        val listState = rememberLazyListState()
+        val lrcLines = playbackState.parsedLrcLines
+        val activeIdx = playbackState.activeLyricIndex
+
+        LaunchedEffect(activeIdx) {
+            if (activeIdx >= 0 && activeIdx < lrcLines.size) {
+                runCatching { listState.animateScrollToItem((activeIdx - 2).coerceAtLeast(0)) }
+            }
+        }
+
+        ModalBottomSheet(
+            onDismissRequest = { showLyricsSheet = false },
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Paroles — ${track?.title ?: ""}",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (lrcLines.isNotEmpty()) {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(360.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        itemsIndexed(lrcLines) { idx, line ->
+                            val isCurrent = idx == activeIdx
+                            Text(
+                                text = line.text,
+                                fontSize = if (isCurrent) 19.sp else 16.sp,
+                                fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Normal,
+                                color = if (isCurrent) VinylAmber else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                } else {
+                    Text(
+                        text = "Aucune parole synchronisée disponible pour ce morceau.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 28.dp)
+                    )
+                }
+                Spacer(Modifier.height(12.dp))
+            }
+        }
+    }
+}

@@ -1,0 +1,20 @@
+<resources>
+    <string name="app_name">KotoNote</string>
+    <string name="nav_home">Accueil</string>
+    <string name="nav_library">Bibliothèque</string>
+    <string name="nav_playlists">Playlists</string>
+    <string name="nav_identification">Identification</string>
+    <string name="nav_more">Outils</string>
+    <string name="screen_player">Lecteur musical</string>
+    <string name="screen_queue">File d\'attente</string>
+    <string name="screen_duplicates">Doublons</string>
+    <string name="screen_sources">Sources et dossiers</string>
+    <string name="screen_settings">Paramètres</string>
+    <string name="screen_statistics">Statistiques</string>
+    <string name="widget_player_label">Lecteur KotoNote</string>
+    <string name="widget_player_description">Mini-lecteur KotoNote (4×1 ou 4×2) avec pochette, contrôles de lecture et favoris.</string>
+    <string name="permission_audio_title">Accès à votre musique locale</string>
+    <string name="permission_audio_desc">KotoNote analyse uniquement vos fichiers audio locaux pour une lecture hors ligne. Aucun fichier n\'est copié ou téléversé.</string>
+    <string name="action_grant_permission">Autoriser l\'accès audio</string>
+    <string name="action_scan_now">Analyser maintenant</string>
+</resources>
