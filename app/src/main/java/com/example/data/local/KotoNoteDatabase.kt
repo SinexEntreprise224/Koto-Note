@@ -63,9 +63,11 @@ class KotoNoteConverters {
         ArtistProfileEntity::class,
         ExcludedTrackEntity::class,
         DismissedDuplicatePairEntity::class,
-        CatalogTrackEntity::class
+        CatalogTrackEntity::class,
+        MaintenanceCheckpointEntity::class,
+        InternalConflictAuditEntity::class
     ],
-    version = 7,
+    version = 9,
     exportSchema = false
 )
 @TypeConverters(KotoNoteConverters::class)
@@ -237,6 +239,61 @@ abstract class KotoNoteDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                addColumnIfMissing(db, "tracks", "versionTag", "ALTER TABLE tracks ADD COLUMN versionTag TEXT")
+                addColumnIfMissing(db, "tracks", "featuredArtists", "ALTER TABLE tracks ADD COLUMN featuredArtists TEXT NOT NULL DEFAULT ''")
+                addColumnIfMissing(db, "tracks", "composer", "ALTER TABLE tracks ADD COLUMN composer TEXT NOT NULL DEFAULT ''")
+                addColumnIfMissing(db, "tracks", "albumArtist", "ALTER TABLE tracks ADD COLUMN albumArtist TEXT NOT NULL DEFAULT ''")
+                addColumnIfMissing(db, "tracks", "grouping", "ALTER TABLE tracks ADD COLUMN grouping TEXT NOT NULL DEFAULT ''")
+                addColumnIfMissing(db, "tracks", "trackNumberTag", "ALTER TABLE tracks ADD COLUMN trackNumberTag INTEGER")
+                addColumnIfMissing(db, "tracks", "discNumberTag", "ALTER TABLE tracks ADD COLUMN discNumberTag INTEGER")
+                addColumnIfMissing(db, "tracks", "metadataSource", "ALTER TABLE tracks ADD COLUMN metadataSource TEXT NOT NULL DEFAULT ''")
+                addColumnIfMissing(db, "tracks", "filenameSource", "ALTER TABLE tracks ADD COLUMN filenameSource TEXT NOT NULL DEFAULT ''")
+                addColumnIfMissing(db, "tracks", "manualOverrideFields", "ALTER TABLE tracks ADD COLUMN manualOverrideFields TEXT NOT NULL DEFAULT ''")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `maintenance_checkpoints` (
+                        `id` INTEGER PRIMARY KEY NOT NULL,
+                        `activePhase` TEXT NOT NULL DEFAULT 'IDLE',
+                        `phaseCursor` INTEGER NOT NULL DEFAULT 0,
+                        `totalItemsInPhase` INTEGER NOT NULL DEFAULT 0,
+                        `processedInRun` INTEGER NOT NULL DEFAULT 0,
+                        `cycleId` INTEGER NOT NULL DEFAULT 0,
+                        `statusMessage` TEXT NOT NULL DEFAULT 'Aucune maintenance exécutée',
+                        `cachedDuplicatesJson` TEXT NOT NULL DEFAULT '',
+                        `lastUpdatedAt` INTEGER NOT NULL DEFAULT 0,
+                        `lastCompletedAt` INTEGER NOT NULL DEFAULT 0
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                addColumnIfMissing(db, "tracks", "rejectedSourcesJson", "ALTER TABLE tracks ADD COLUMN rejectedSourcesJson TEXT NOT NULL DEFAULT ''")
+                addColumnIfMissing(db, "tracks", "resolvedFieldSourcesJson", "ALTER TABLE tracks ADD COLUMN resolvedFieldSourcesJson TEXT NOT NULL DEFAULT ''")
+                addColumnIfMissing(db, "maintenance_checkpoints", "cachedProbableDuplicatesJson", "ALTER TABLE maintenance_checkpoints ADD COLUMN cachedProbableDuplicatesJson TEXT NOT NULL DEFAULT ''")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `internal_conflict_audit` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `trackerType` TEXT NOT NULL,
+                        `entityKey` TEXT NOT NULL,
+                        `detailsSummary` TEXT NOT NULL,
+                        `confidencePercent` INTEGER NOT NULL,
+                        `actionTaken` TEXT NOT NULL,
+                        `trackId` INTEGER,
+                        `detectedAt` INTEGER NOT NULL DEFAULT 0
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_internal_conflict_audit_detectedAt` ON `internal_conflict_audit` (`detectedAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_internal_conflict_audit_trackerType` ON `internal_conflict_audit` (`trackerType`)")
+            }
+        }
+
         fun getInstance(context: Context): KotoNoteDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -244,7 +301,16 @@ abstract class KotoNoteDatabase : RoomDatabase() {
                     KotoNoteDatabase::class.java,
                     "kotonote_local.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                    .addMigrations(
+                        MIGRATION_1_2,
+                        MIGRATION_2_3,
+                        MIGRATION_3_4,
+                        MIGRATION_4_5,
+                        MIGRATION_5_6,
+                        MIGRATION_6_7,
+                        MIGRATION_7_8,
+                        MIGRATION_8_9
+                    )
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build().also { INSTANCE = it }
             }

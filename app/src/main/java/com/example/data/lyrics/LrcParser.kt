@@ -23,12 +23,18 @@ object LrcParser {
 
     fun findActiveLineIndex(lines: List<LrcLine>, positionMs: Long): Int {
         if (lines.isEmpty()) return -1
+        val target = positionMs + 100L
+        if (lines.first().timestampMs > target) return -1
+        var low = 0
+        var high = lines.lastIndex
         var active = -1
-        for (i in lines.indices) {
-            if (lines[i].timestampMs <= positionMs + 100L) {
-                active = i
+        while (low <= high) {
+            val mid = (low + high) ushr 1
+            if (lines[mid].timestampMs <= target) {
+                active = mid
+                low = mid + 1
             } else {
-                break
+                high = mid - 1
             }
         }
         return active

@@ -1,6 +1,11 @@
 package com.example
 
 import android.app.Application
+import android.graphics.Bitmap
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
 import com.example.data.KotoNoteRepository
 import com.example.data.backup.KotoNoteBackupExporter
 import com.example.data.backup.KotoNoteBackupImporter
@@ -14,20 +19,40 @@ import com.example.data.recognition.CatalogMatchingEngine
 import com.example.data.recognition.RecognitionEngine
 import com.example.player.PlayerController
 import com.example.widget.WidgetSyncManager
+import com.example.worker.AppLifecycleMonitor
+import com.example.worker.AndroidDeviceStateProvider
+import com.example.worker.DeviceMaintenanceGuard
+import com.example.worker.MaintenanceCoordinator
 import com.example.worker.SleepScanScheduler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
-class KotoNoteApp : Application() {
+class KotoNoteApp : Application(), ImageLoaderFactory {
 
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    val lifecycleMonitor by lazy { AppLifecycleMonitor() }
     val database by lazy { KotoNoteDatabase.getInstance(this) }
     val metadataEngine by lazy { AudioMetadataEngine(this) }
     val scanner by lazy { LocalLibraryScanner(this, database.dao(), metadataEngine) }
-    val recognitionEngine by lazy { RecognitionEngine(this, metadataEngine) }
+    val recognitionEngine by lazy {
+        RecognitionEngine(
+            context = this,
+            metadataEngine = metadataEngine,
+            registeredWorkNamesProvider = {
+                buildSet {
+                    val dao = database.dao()
+                    dao.getAnimeProfilesOnce().forEach { add(it.displayName) }
+                    dao.getAllActiveTracksOnce().forEach { t ->
+                        t.animeTitle?.takeIf { it.isNotBlank() }?.let(::add)
+                        t.ostWorkTitle?.takeIf { it.isNotBlank() }?.let(::add)
+                    }
+                }
+            }
+        )
+    }
     val catalogMatchingEngine by lazy { CatalogMatchingEngine(recognitionEngine) }
     val storageManager by lazy { AudioFileStorageManager(this, database.dao()) }
     val sleepDataStore by lazy { SleepScheduleDataStore(this) }
@@ -47,6 +72,23 @@ class KotoNoteApp : Application() {
             sleepDataStore = sleepDataStore,
             backupExporter = backupExporter,
             backupImporter = backupImporter
+        )
+    }
+
+    val deviceGuard by lazy {
+        DeviceMaintenanceGuard(
+            lifecycleMonitor = lifecycleMonitor,
+            stateProvider = AndroidDeviceStateProvider(this)
+        )
+    }
+
+    val maintenanceCoordinator by lazy {
+        MaintenanceCoordinator(
+            context = this,
+            dao = database.dao(),
+            repository = repository,
+            lifecycleMonitor = lifecycleMonitor,
+            guard = deviceGuard
         )
     }
 
@@ -85,13 +127,43 @@ class KotoNoteApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        registerActivityLifecycleCallbacks(lifecycleMonitor)
+        lifecycleMonitor.registerOnEnterForeground {
+            maintenanceCoordinator.suspendImmediatelyForForeground()
+        }
+        lifecycleMonitor.registerOnEnterBackground {
+            runCatching { playerController.flushPlaybackPersistence() }
+            appScope.launch {
+                runCatching { maintenanceCoordinator.refreshStatusSnapshot() }
+            }
+        }
         appScope.launch {
             runCatching { scanner.ensureDefaultFolderRules() }
             runCatching {
                 val config = sleepDataStore.getCurrent()
                 SleepScanScheduler.applySchedule(this@KotoNoteApp, config)
             }
+            runCatching { maintenanceCoordinator.refreshStatusSnapshot() }
             runCatching { WidgetSyncManager.syncFromApp(this@KotoNoteApp) }
         }
+    }
+
+    override fun newImageLoader(): ImageLoader {
+        return ImageLoader.Builder(this)
+            .memoryCache {
+                MemoryCache.Builder(this)
+                    .maxSizePercent(0.20)
+                    .build()
+            }
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(cacheDir.resolve("coil_artwork_cache"))
+                    .maxSizeBytes(48L * 1024L * 1024L)
+                    .build()
+            }
+            .bitmapConfig(Bitmap.Config.RGB_565)
+            .respectCacheHeaders(false)
+            .crossfade(false)
+            .build()
     }
 }

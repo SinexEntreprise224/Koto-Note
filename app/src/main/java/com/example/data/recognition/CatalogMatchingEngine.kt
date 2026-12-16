@@ -2,15 +2,26 @@ package com.example.data.recognition
 
 import com.example.data.local.CatalogTrackEntity
 import com.example.data.local.TrackEntity
+import com.example.data.local.lockedManualFields
+import com.example.data.local.withLockedManualFields
 import com.example.data.remote.NetworkModule
 import com.example.domain.model.AnimeThemeType
+import com.example.domain.model.CatalogAssociationStatus
 import com.example.domain.model.CatalogOwnerType
 import com.example.domain.model.ConfidenceStatus
+import com.example.domain.model.ManualLockField
 import com.example.domain.model.NameSimilarity
 import com.example.domain.model.RecognitionMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
+
+data class CatalogEvaluationItem(
+    val catalog: CatalogTrackEntity,
+    val status: CatalogAssociationStatus,
+    val bestLocalCandidate: TrackEntity? = null,
+    val bestScore: Int = 0
+)
 
 class CatalogMatchingEngine(
     private val recognitionEngine: RecognitionEngine
@@ -155,6 +166,7 @@ class CatalogMatchingEngine(
                     val tType = when {
                         theme.type.equals("OP", ignoreCase = true) -> AnimeThemeType.OPENING
                         theme.type.equals("ED", ignoreCase = true) -> AnimeThemeType.ENDING
+                        theme.type?.contains("IN", ignoreCase = true) == true -> AnimeThemeType.INSERT_SONG
                         else -> AnimeThemeType.OST
                     }
                     val epNote = theme.animethemesentries.firstOrNull()?.episodes?.takeIf { it.isNotBlank() }
@@ -411,6 +423,21 @@ class CatalogMatchingEngine(
         if (catalogItems.isEmpty()) return emptyList()
         val activeTracksById = localTracks.associateBy { it.id }
 
+        // Global map of tracks already claimed by an ARTIST owner (manual links first)
+        val claimedArtistOwnersByTrackId = mutableMapOf<Long, MutableSet<String>>()
+        val claimedWorkOwnersByTrackId = mutableMapOf<Long, MutableSet<String>>()
+        catalogItems.forEach { item ->
+            val tid = item.matchedTrackId ?: return@forEach
+            if (!activeTracksById.containsKey(tid)) return@forEach
+            if (item.isManualMatch || item.matchScore >= adaptiveMatchThresholdFor(item)) {
+                if (item.ownerType == CatalogOwnerType.ARTIST) {
+                    claimedArtistOwnersByTrackId.getOrPut(tid) { mutableSetOf() }.add(item.ownerKey)
+                } else {
+                    claimedWorkOwnersByTrackId.getOrPut(tid) { mutableSetOf() }.add("${item.ownerType.name}|${item.ownerKey}")
+                }
+            }
+        }
+
         // Group by owner so 1-to-1 assignment prevents duplicate track binding within the same catalog owner
         val result = MutableList(catalogItems.size) { catalogItems[it] }
         val indicesByOwner = catalogItems.indices.groupBy { idx ->
@@ -431,17 +458,23 @@ class CatalogMatchingEngine(
                 }
             }
 
-            // Pass 2: score every candidate pair for non-manual entries
+            // Pass 2: score every candidate pair for non-manual entries using adaptive threshold & conflict guard
             val candidatePairs = mutableListOf<Triple<Int, TrackEntity, Int>>()
             ownerIndices.forEach { idx ->
                 val item = catalogItems[idx]
                 if (item.isManualMatch && item.matchedTrackId != null && activeTracksById.containsKey(item.matchedTrackId)) {
                     return@forEach
                 }
+                val requiredThreshold = adaptiveMatchThresholdFor(item)
                 localTracks.forEach { track ->
                     if (track.id !in usedTrackIds) {
-                        val score = scoreTrackAgainstCatalogItem(track, item)
-                        if (score >= 70) {
+                        val score = scoreTrackAgainstCatalogItem(
+                            track = track,
+                            catalog = item,
+                            claimedArtistOwnersByTrackId = claimedArtistOwnersByTrackId,
+                            claimedWorkOwnersByTrackId = claimedWorkOwnersByTrackId
+                        )
+                        if (score >= requiredThreshold) {
                             candidatePairs += Triple(idx, track, score)
                         }
                     }
@@ -452,9 +485,15 @@ class CatalogMatchingEngine(
             val assignedCatalogIdx = mutableSetOf<Int>()
             candidatePairs.sortedByDescending { it.third }.forEach { (idx, track, score) ->
                 if (idx !in assignedCatalogIdx && track.id !in usedTrackIds) {
+                    val item = catalogItems[idx]
                     assignedCatalogIdx += idx
                     usedTrackIds += track.id
-                    result[idx] = catalogItems[idx].copy(
+                    if (item.ownerType == CatalogOwnerType.ARTIST) {
+                        claimedArtistOwnersByTrackId.getOrPut(track.id) { mutableSetOf() }.add(item.ownerKey)
+                    } else {
+                        claimedWorkOwnersByTrackId.getOrPut(track.id) { mutableSetOf() }.add("${item.ownerType.name}|${item.ownerKey}")
+                    }
+                    result[idx] = item.copy(
                         matchedTrackId = track.id,
                         matchScore = score,
                         isManualMatch = false
@@ -462,7 +501,7 @@ class CatalogMatchingEngine(
                 }
             }
 
-            // Clear stale non-manual matches that no longer match any active track
+            // Clear stale non-manual matches that no longer meet adaptive threshold or conflict guards
             ownerIndices.forEach { idx ->
                 val current = result[idx]
                 if (!current.isManualMatch && idx !in assignedCatalogIdx && current.matchedTrackId != null) {
@@ -476,30 +515,202 @@ class CatalogMatchingEngine(
         return result
     }
 
-    internal fun scoreTrackAgainstCatalogItem(track: TrackEntity, catalog: CatalogTrackEntity): Int {
-        val catNorm = catalog.normalizedTitle.ifBlank { NameSimilarity.normalize(catalog.title) }
-        if (catNorm.isBlank()) return 0
+    /**
+     * Bidirectional catalog classification across the whole library (associated, uncertain, absent).
+     */
+    fun evaluateCatalogStatuses(
+        catalogItems: List<CatalogTrackEntity>,
+        allLibraryTracks: List<TrackEntity>
+    ): List<CatalogEvaluationItem> {
+        val byId = allLibraryTracks.associateBy { it.id }
+        val claimedArtistOwnersByTrackId = mutableMapOf<Long, MutableSet<String>>()
+        val claimedWorkOwnersByTrackId = mutableMapOf<Long, MutableSet<String>>()
+        catalogItems.forEach { item ->
+            val tid = item.matchedTrackId ?: return@forEach
+            if (!byId.containsKey(tid)) return@forEach
+            if (item.isManualMatch || item.matchScore >= adaptiveMatchThresholdFor(item)) {
+                if (item.ownerType == CatalogOwnerType.ARTIST) {
+                    claimedArtistOwnersByTrackId.getOrPut(tid) { mutableSetOf() }.add(item.ownerKey)
+                } else {
+                    claimedWorkOwnersByTrackId.getOrPut(tid) { mutableSetOf() }.add("${item.ownerType.name}|${item.ownerKey}")
+                }
+            }
+        }
 
+        return catalogItems.map { item ->
+            val threshold = adaptiveMatchThresholdFor(item)
+            val directTrack = item.matchedTrackId?.let { byId[it] }
+            if (directTrack != null) {
+                val status = if (item.isManualMatch || item.matchScore >= threshold) {
+                    CatalogAssociationStatus.ASSOCIATED_CONFIRMED
+                } else {
+                    CatalogAssociationStatus.UNCERTAIN
+                }
+                CatalogEvaluationItem(
+                    catalog = item,
+                    status = status,
+                    bestLocalCandidate = directTrack,
+                    bestScore = item.matchScore.coerceAtLeast(if (item.isManualMatch) 100 else threshold)
+                )
+            } else {
+                var bestTrack: TrackEntity? = null
+                var bestScore = 0
+                allLibraryTracks.forEach { t ->
+                    val s = scoreTrackAgainstCatalogItem(
+                        track = t,
+                        catalog = item,
+                        claimedArtistOwnersByTrackId = claimedArtistOwnersByTrackId,
+                        claimedWorkOwnersByTrackId = claimedWorkOwnersByTrackId
+                    )
+                    if (s > bestScore) {
+                        bestScore = s
+                        bestTrack = t
+                    }
+                }
+                val uncertainFloor = if (threshold >= 90) 65 else 54
+                val status = if (bestTrack != null && bestScore in uncertainFloor until threshold) {
+                    CatalogAssociationStatus.UNCERTAIN
+                } else {
+                    CatalogAssociationStatus.ABSENT
+                }
+                CatalogEvaluationItem(
+                    catalog = item,
+                    status = status,
+                    bestLocalCandidate = if (status == CatalogAssociationStatus.UNCERTAIN) bestTrack else null,
+                    bestScore = bestScore
+                )
+            }
+        }
+    }
+
+    /**
+     * Finds library tracks that match an Artist/Anime/Film/Series by filename, folder, or V3 cues
+     * even if they are not yet linked to any catalog entry (PRESENT_UNASSOCIATED).
+     */
+    fun findPresentUnassociatedTracksForOwner(
+        ownerType: CatalogOwnerType,
+        ownerDisplayName: String,
+        catalogItems: List<CatalogTrackEntity>,
+        allLibraryTracks: List<TrackEntity>
+    ): List<TrackEntity> {
+        val linkedIds = catalogItems.mapNotNull { it.matchedTrackId }.toSet()
+        return allLibraryTracks.filter { track ->
+            if (track.id in linkedIds) return@filter false
+            when (ownerType) {
+                CatalogOwnerType.ARTIST -> {
+                    if (isTrackOwnedByDifferentArtist(track, ownerDisplayName)) return@filter false
+                    val primary = track.artist.isNotBlank() && recognitionEngine.artistMatches(ownerDisplayName, track.artist)
+                    val featured = track.featuredArtists.isNotBlank() &&
+                        recognitionEngine.artistMatches(ownerDisplayName, track.featuredArtists)
+                    val albumArtist = track.albumArtist.isNotBlank() &&
+                        recognitionEngine.artistMatches(ownerDisplayName, track.albumArtist)
+                    val inFilename = track.artist.isBlank() && containsWholePhrase(track.fileName, ownerDisplayName)
+                    primary || featured || albumArtist || inFilename
+                }
+                CatalogOwnerType.ANIME, CatalogOwnerType.FILM, CatalogOwnerType.SERIES -> {
+                    localAnimeMatchesOwner(track, ownerDisplayName)
+                }
+            }
+        }
+    }
+
+    /**
+     * Adaptive matching threshold depending on catalog title specificity:
+     * - 1-word short title (<= 4 chars): 95% + metadata corroboration required
+     * - 1-word standard title (>= 5 chars): 90% + metadata corroboration required
+     * - 2-word title: 84%-87%
+     * - 3+ word distinctive title: 76%
+     */
+    internal fun adaptiveMatchThresholdFor(catalog: CatalogTrackEntity): Int {
+        val folded = V3NormalizationEngine.foldForComparison(catalog.title)
+            .ifBlank { catalog.normalizedTitle.ifBlank { NameSimilarity.normalize(catalog.title) } }
+        if (folded.isBlank()) return 95
+        val tokens = folded.split(' ').filter { it.isNotBlank() }
+        val compactLen = folded.replace(" ", "").length
+        return when {
+            tokens.size <= 1 && compactLen <= 4 -> 95
+            tokens.size <= 1 -> 90
+            tokens.size == 2 && compactLen <= 8 -> 87
+            tokens.size == 2 -> 84
+            else -> 76
+        }
+    }
+
+    internal fun scoreTrackAgainstCatalogItem(
+        track: TrackEntity,
+        catalog: CatalogTrackEntity,
+        claimedArtistOwnersByTrackId: Map<Long, Set<String>> = emptyMap(),
+        claimedWorkOwnersByTrackId: Map<Long, Set<String>> = emptyMap()
+    ): Int {
+        val catFolded = V3NormalizationEngine.foldForComparison(catalog.title)
+            .ifBlank { catalog.normalizedTitle.ifBlank { NameSimilarity.normalize(catalog.title) } }
+        val catNorm = NameSimilarity.normalize(catalog.title).ifBlank { catFolded }
+        if (catFolded.isBlank() && catNorm.isBlank()) return 0
+
+        // 1. Strict Conflict Protection ("si une chanson est déjà associée à un autre artiste, on ne touche pas")
+        if (catalog.ownerType == CatalogOwnerType.ARTIST) {
+            if (isTrackOwnedByDifferentArtist(track, catalog.ownerDisplayName)) {
+                return 0
+            }
+            val claimedBy = claimedArtistOwnersByTrackId[track.id].orEmpty()
+            val ownerAlsoCredited = trackMatchesArtistOwner(track, catalog.ownerDisplayName)
+            if (claimedBy.isNotEmpty() && catalog.ownerKey !in claimedBy && !ownerAlsoCredited) {
+                return 0
+            }
+        } else {
+            val locks = track.lockedManualFields()
+            val existingWork = track.animeTitle?.takeIf { it.isNotBlank() } ?: track.ostWorkTitle?.takeIf { it.isNotBlank() }
+            if (existingWork != null &&
+                (ManualLockField.WORK in locks ||
+                    track.confidenceStatus == ConfidenceStatus.CONFIRMED_USER ||
+                    track.confidenceStatus == ConfidenceStatus.CONFIRMED_AUTO) &&
+                !localAnimeMatchesOwner(track, catalog.ownerDisplayName)
+            ) {
+                return 0
+            }
+            val ownerFullKey = "${catalog.ownerType.name}|${catalog.ownerKey}"
+            val claimedWorks = claimedWorkOwnersByTrackId[track.id].orEmpty()
+            if (claimedWorks.isNotEmpty() && ownerFullKey !in claimedWorks) {
+                return 0
+            }
+        }
+
+        val catTokens = (catNorm.ifBlank { catFolded }).split(' ').filter { it.length >= 2 || it.all(Char::isDigit) }
+        val isSingleWordTitle = catTokens.size <= 1
+        val catCharLen = (catNorm.ifBlank { catFolded }).replace(" ", "").length
+
+        // 2. Title similarity without naive substring false positives
         val candidates = buildLocalTrackTitleCandidates(track)
         var bestTitleSim = 0
 
         for (cand in candidates) {
-            val candNorm = NameSimilarity.normalize(cand)
+            val candFold = V3NormalizationEngine.foldForComparison(cand)
+            val candNorm = NameSimilarity.normalize(cand).ifBlank { candFold }
             if (candNorm.isBlank()) continue
-            if (candNorm == catNorm) {
+            if (candNorm == catNorm || (candFold.isNotBlank() && candFold == catFolded)) {
                 bestTitleSim = 100
                 break
             }
-            val sim = NameSimilarity.evaluatePair(cand, catalog.title)?.similarityPercent ?: 0
-            if (sim > bestTitleSim) bestTitleSim = sim
-            if (candNorm.length >= 4 && catNorm.length >= 4 && (candNorm.contains(catNorm) || catNorm.contains(candNorm))) {
-                bestTitleSim = maxOf(bestTitleSim, 84)
+
+            val candTokens = candNorm.split(' ').filter { it.length >= 2 || it.all(Char::isDigit) }
+            var sim = NameSimilarity.evaluatePair(cand, catalog.title)?.similarityPercent ?: 0
+
+            // Single-word titles must NOT auto-match multi-word track titles via token containment alone
+            if (isSingleWordTitle && candTokens.size > 1) {
+                sim = minOf(sim, 68)
+            } else if (!isSingleWordTitle && candTokens.size >= 2 && abs(candTokens.size - catTokens.size) <= 1) {
+                if (containsWholePhrase(candNorm, catNorm) || containsWholePhrase(catNorm, candNorm)) {
+                    sim = maxOf(sim, 82)
+                }
             }
+
+            if (sim > bestTitleSim) bestTitleSim = sim
         }
 
-        // Theme OP/ED number fallback inside same anime when title wasn't clean in filename
+        // 3. Theme OP/ED number fallback inside same anime when title wasn't clean in filename
         var roleBonus = 0
         var roleConflictPenalty = 0
+        var hasRoleCorroboration = false
         if (catalog.ownerType == CatalogOwnerType.ANIME && catalog.themeType != null) {
             val combinedLocal = "${track.fileName} ${track.title} ${track.folderPath}".lowercase()
             val clues = recognitionEngine.parseClues(track)
@@ -508,6 +719,7 @@ class CatalogMatchingEngine(
 
             if (localThemeType == catalog.themeType) {
                 roleBonus += 8
+                hasRoleCorroboration = true
                 if (catalog.themeNumber != null && localThemeNum == catalog.themeNumber) {
                     roleBonus += 14
                     if (bestTitleSim < 55 && localAnimeMatchesOwner(track, catalog.ownerDisplayName)) {
@@ -520,69 +732,168 @@ class CatalogMatchingEngine(
                 roleConflictPenalty += 18
             } else if (catalog.themeType == AnimeThemeType.OPENING && Regex("\\b(op|opening)\\b").containsMatchIn(combinedLocal)) {
                 roleBonus += 6
+                hasRoleCorroboration = true
             }
         }
 
-        if (bestTitleSim < 60) return 0
+        if (bestTitleSim < 58) return 0
 
+        // 4. Multi-signal metadata corroboration (artist, featured, albumArtist, composer, grouping, filename, folder, work, duration)
         var ownerBonus = 0
+        var hasStrongMetadataCorroboration = false
+        val metadataArtistPool = listOf(
+            track.artist,
+            track.featuredArtists,
+            track.albumArtist,
+            track.composer
+        ).filter { it.isNotBlank() && !isPlaceholderArtist(it) }
+            .joinToString(", ")
+
         when (catalog.ownerType) {
             CatalogOwnerType.ARTIST -> {
-                if (track.artist.isNotBlank() && recognitionEngine.artistMatches(catalog.ownerDisplayName, track.artist)) {
-                    ownerBonus += 12
-                } else if (track.fileName.contains(catalog.ownerDisplayName, ignoreCase = true) ||
-                    track.folderPath.contains(catalog.ownerDisplayName, ignoreCase = true)
-                ) {
-                    ownerBonus += 8
+                val explicitOwnerMatch = trackMatchesArtistOwner(track, catalog.ownerDisplayName)
+                val fileOrFolderOwnerMatch = containsWholePhrase(track.fileName, catalog.ownerDisplayName) ||
+                    containsWholePhrase(track.folderPath, catalog.ownerDisplayName) ||
+                    containsWholePhrase(track.grouping, catalog.ownerDisplayName)
+
+                if (explicitOwnerMatch) {
+                    ownerBonus += 14
+                    hasStrongMetadataCorroboration = true
+                } else if (fileOrFolderOwnerMatch) {
+                    ownerBonus += 10
+                    hasStrongMetadataCorroboration = true
                 }
-                if (catalog.artistCredit.isNotBlank() && track.artist.isNotBlank() &&
-                    recognitionEngine.artistMatches(catalog.artistCredit, track.artist)
+
+                if (catalog.artistCredit.isNotBlank() && metadataArtistPool.isNotBlank() &&
+                    recognitionEngine.artistMatches(catalog.artistCredit, metadataArtistPool)
                 ) {
                     ownerBonus += 4
+                    hasStrongMetadataCorroboration = true
                 }
             }
             CatalogOwnerType.ANIME, CatalogOwnerType.FILM, CatalogOwnerType.SERIES -> {
                 if (localAnimeMatchesOwner(track, catalog.ownerDisplayName)) {
                     ownerBonus += 12
+                    hasStrongMetadataCorroboration = true
                 }
-                if (catalog.artistCredit.isNotBlank() && track.artist.isNotBlank() &&
-                    recognitionEngine.artistMatches(catalog.artistCredit, track.artist)
+                if (catalog.artistCredit.isNotBlank() && metadataArtistPool.isNotBlank() &&
+                    recognitionEngine.artistMatches(catalog.artistCredit, metadataArtistPool)
                 ) {
-                    ownerBonus += 6
+                    ownerBonus += 8
+                    hasStrongMetadataCorroboration = true
+                }
+                if (hasRoleCorroboration) {
+                    hasStrongMetadataCorroboration = true
                 }
             }
         }
 
-        val durationBonus = if (catalog.durationMs > 0L && track.durationMs > 0L) {
+        var durationBonus = 0
+        var hasDurationCorroboration = false
+        if (catalog.durationMs > 0L && track.durationMs > 0L) {
             val diff = abs(catalog.durationMs - track.durationMs)
             when {
-                diff <= 5_000L -> 6
-                diff <= 15_000L -> 2
-                diff >= 45_000L -> -12
-                else -> 0
+                diff <= 5_000L -> {
+                    durationBonus = 8
+                    hasDurationCorroboration = true
+                }
+                diff <= 12_000L -> {
+                    durationBonus = 4
+                    hasDurationCorroboration = true
+                }
+                diff >= 45_000L -> durationBonus = -18
             }
-        } else 0
+        }
 
-        return (bestTitleSim + ownerBonus + roleBonus + durationBonus - roleConflictPenalty).coerceIn(0, 100)
+        val rawScore = (bestTitleSim + ownerBonus + roleBonus + durationBonus - roleConflictPenalty).coerceIn(0, 100)
+
+        // 5. Adaptive Safety Gate for 1-word / short titles:
+        // - If a 1-word catalog title only weakly matched a multi-word track title (e.g. "Forever" vs "Forever Young"),
+        //   artist/duration bonuses must NOT promote a different song above the match threshold.
+        if (isSingleWordTitle && bestTitleSim < 80 && roleBonus < 14) {
+            return minOf(rawScore, 64)
+        }
+        // - Without metadata/context corroboration, a 1-word / short title must NEVER be auto-confirmed!
+        if (isSingleWordTitle || catCharLen <= 5) {
+            if (catalog.ownerType == CatalogOwnerType.ARTIST) {
+                if (!hasStrongMetadataCorroboration) {
+                    // No artist/filename/folder/composer metadata corroborates this single-word title
+                    return minOf(rawScore, 68)
+                }
+            } else {
+                if (!hasStrongMetadataCorroboration && !hasDurationCorroboration) {
+                    return minOf(rawScore, 68)
+                }
+            }
+        }
+
+        return rawScore
+    }
+
+    private fun isPlaceholderArtist(raw: String): Boolean {
+        val norm = raw.trim().lowercase()
+        return norm.isBlank() ||
+            norm == "unknown" ||
+            norm == "<unknown>" ||
+            norm == "unknown artist" ||
+            norm == "artiste inconnu" ||
+            norm == "various artists" ||
+            norm == "various" ||
+            norm == "va" ||
+            norm == "v.a."
+    }
+
+    private fun trackMatchesArtistOwner(track: TrackEntity, ownerDisplayName: String): Boolean {
+        val candidates = listOf(
+            track.artist,
+            track.featuredArtists,
+            track.albumArtist,
+            track.composer
+        ).filter { it.isNotBlank() && !isPlaceholderArtist(it) }
+        return candidates.any { recognitionEngine.artistMatches(ownerDisplayName, it) }
+    }
+
+    private fun isTrackOwnedByDifferentArtist(track: TrackEntity, targetArtistOwner: String): Boolean {
+        val primaryArtists = listOf(track.artist, track.albumArtist)
+            .filter { it.isNotBlank() && !isPlaceholderArtist(it) }
+        if (primaryArtists.isEmpty()) return false
+        // If the track already has an identified primary/album artist, ONLY touch if targetArtistOwner matches it or featuredArtists
+        return !trackMatchesArtistOwner(track, targetArtistOwner)
+    }
+
+    private fun containsWholePhrase(haystack: String, needle: String): Boolean {
+        if (haystack.isBlank() || needle.isBlank()) return false
+        val h = V3NormalizationEngine.foldForComparison(haystack)
+        val n = V3NormalizationEngine.foldForComparison(needle)
+        if (h.isBlank() || n.length < 3) return false
+        if (h == n) return true
+        return Regex("""(?:^|\s)${Regex.escape(n)}(?:$|\s)""").containsMatchIn(h)
     }
 
     private fun localAnimeMatchesOwner(track: TrackEntity, ownerDisplayName: String): Boolean {
-        val workFields = listOfNotNull(track.animeTitle, track.ostWorkTitle)
-        if (workFields.any { recognitionEngine.titleMatches(ownerDisplayName, it) }) return true
-        return track.fileName.contains(ownerDisplayName, ignoreCase = true) ||
-            track.folderPath.contains(ownerDisplayName, ignoreCase = true)
+        val aliases = V3NormalizationEngine.allKnownAliasesFor(ownerDisplayName)
+        val clues = recognitionEngine.parseClues(track)
+        val workFields = listOfNotNull(track.animeTitle, track.ostWorkTitle, clues.structured?.workTitle)
+        if (workFields.any { field -> aliases.any { alias -> recognitionEngine.titleMatches(alias, field) } }) {
+            return true
+        }
+        val foldedPathAndFile = V3NormalizationEngine.foldForComparison("${track.fileName} ${track.folderPath}")
+        return aliases.any { alias ->
+            val fa = V3NormalizationEngine.foldForComparison(alias)
+            fa.length >= 3 && Regex("""(?:^|\s)${Regex.escape(fa)}(?:$|\s)""").containsMatchIn(foldedPathAndFile)
+        }
     }
 
     private fun buildLocalTrackTitleCandidates(track: TrackEntity): List<String> {
         val out = linkedSetOf<String>()
-        val rawBase = track.fileName.substringBeforeLast('.')
+        val rawBase = V3NormalizationEngine.stripTechnicalAndPromoNoise(track.fileName.substringBeforeLast('.'))
         fun addClean(raw: String) {
             val c = raw
                 .replace(Regex("\\[[^]]*]"), " ")
                 .replace(Regex("\\([^)]*\\)"), " ")
                 .replace("_", " ")
                 .replace(Regex("^\\d{1,3}\\s*[-.]\\s*"), "")
-                .replace(Regex("\\b(?:op|opening|ed|ending|ost)\\s*#?\\d{0,2}\\b", RegexOption.IGNORE_CASE), " ")
+                .replace(Regex("\\b(?:op|opening|ed|ending|ost|insert\\s*song)\\s*#?\\d{0,2}\\b", RegexOption.IGNORE_CASE), " ")
                 .replace(Regex("\\s+"), " ")
                 .trim()
             if (c.isNotBlank()) out.add(c)
@@ -610,11 +921,30 @@ class CatalogMatchingEngine(
         catalog: CatalogTrackEntity,
         userConfirmed: Boolean
     ): TrackEntity {
-        val updatedTitle = track.title.ifBlank { catalog.title }
-        return when (catalog.ownerType) {
+        val locks = track.lockedManualFields()
+        val rawBase = track.fileName.substringBeforeLast('.')
+        val normCurrent = NameSimilarity.normalize(track.title)
+        val hasRawAudioExtension = Regex("""(?i)\.(?:mp3|flac|m4a|aac|ogg|opus|wav|wma|alac)$""")
+            .containsMatchIn(track.title.trim())
+        val shouldUpgradeTitle = ManualLockField.TITLE !in locks && (
+            userConfirmed ||
+                track.title.isBlank() ||
+                track.title.equals(rawBase, ignoreCase = true) ||
+                hasRawAudioExtension ||
+                normCurrent == "unknown" ||
+                Regex("""^(?:track|piste|audio|song|untitled)\s*\d*$""").matches(normCurrent)
+            )
+        val updatedTitle = if (shouldUpgradeTitle && catalog.title.isNotBlank()) {
+            catalog.title
+        } else {
+            track.title.ifBlank { catalog.title }
+        }
+        val canAssignArtist = ManualLockField.ARTIST !in locks || track.artist.isBlank()
+
+        val base = when (catalog.ownerType) {
             CatalogOwnerType.ARTIST -> track.copy(
-                title = if (userConfirmed) catalog.title else updatedTitle,
-                artist = catalog.ownerDisplayName,
+                title = updatedTitle,
+                artist = if (canAssignArtist) catalog.ownerDisplayName else track.artist,
                 singer = "",
                 album = "",
                 year = null,
@@ -622,27 +952,41 @@ class CatalogMatchingEngine(
                 modeValidated = true,
                 confidenceStatus = if (userConfirmed) ConfidenceStatus.CONFIRMED_USER else track.confidenceStatus
             )
-            CatalogOwnerType.ANIME -> track.copy(
-                title = if (userConfirmed) catalog.title else updatedTitle,
-                artist = track.artist.ifBlank { catalog.artistCredit },
-                singer = "",
-                album = "",
-                year = null,
-                animeSeasonOrArc = null,
-                recognitionMode = RecognitionMode.ANIME,
-                modeValidated = true,
-                animeTitle = catalog.ownerDisplayName,
-                ostWorkTitle = if (catalog.themeType == AnimeThemeType.OST) catalog.ownerDisplayName else track.ostWorkTitle,
-                ostWorkType = "Animé",
-                animeThemeType = catalog.themeType ?: track.animeThemeType ?: AnimeThemeType.OST,
-                animeThemeNumber = catalog.themeNumber ?: track.animeThemeNumber,
-                confidenceStatus = if (userConfirmed) ConfidenceStatus.CONFIRMED_USER else track.confidenceStatus
-            )
+            CatalogOwnerType.ANIME -> {
+                val effectiveType = catalog.themeType ?: track.animeThemeType ?: AnimeThemeType.OST
+                val effectiveNum = if (effectiveType == AnimeThemeType.OST || effectiveType == AnimeThemeType.INSERT_SONG) {
+                    null
+                } else {
+                    catalog.themeNumber ?: track.animeThemeNumber
+                }
+                val promotedArtist = if (canAssignArtist && track.artist.isBlank() && catalog.artistCredit.isNotBlank()) {
+                    catalog.artistCredit
+                } else track.artist
+                track.copy(
+                    title = updatedTitle,
+                    artist = promotedArtist,
+                    singer = "",
+                    album = "",
+                    year = null,
+                    animeSeasonOrArc = null,
+                    recognitionMode = RecognitionMode.ANIME,
+                    modeValidated = true,
+                    animeTitle = catalog.ownerDisplayName,
+                    ostWorkTitle = if (effectiveType == AnimeThemeType.OST) catalog.ownerDisplayName else track.ostWorkTitle,
+                    ostWorkType = "Animé",
+                    animeThemeType = effectiveType,
+                    animeThemeNumber = effectiveNum,
+                    confidenceStatus = if (userConfirmed) ConfidenceStatus.CONFIRMED_USER else track.confidenceStatus
+                )
+            }
             CatalogOwnerType.FILM, CatalogOwnerType.SERIES -> {
                 val typeLabel = if (catalog.ownerType == CatalogOwnerType.FILM) "Film" else "Série"
+                val promotedArtist = if (canAssignArtist && track.artist.isBlank() && catalog.artistCredit.isNotBlank()) {
+                    catalog.artistCredit
+                } else track.artist
                 track.copy(
-                    title = if (userConfirmed) catalog.title else updatedTitle,
-                    artist = track.artist.ifBlank { catalog.artistCredit },
+                    title = updatedTitle,
+                    artist = promotedArtist,
                     singer = "",
                     album = "",
                     year = null,
@@ -657,6 +1001,16 @@ class CatalogMatchingEngine(
                     confidenceStatus = if (userConfirmed) ConfidenceStatus.CONFIRMED_USER else track.confidenceStatus
                 )
             }
+        }
+        return if (userConfirmed) {
+            val newLocks = when (catalog.ownerType) {
+                CatalogOwnerType.ARTIST -> setOf(ManualLockField.TITLE, ManualLockField.ARTIST)
+                CatalogOwnerType.ANIME -> setOf(ManualLockField.TITLE, ManualLockField.WORK, ManualLockField.CATEGORY, ManualLockField.THEME_NUMBER)
+                CatalogOwnerType.FILM, CatalogOwnerType.SERIES -> setOf(ManualLockField.TITLE, ManualLockField.WORK, ManualLockField.CATEGORY)
+            }
+            base.withLockedManualFields(newLocks)
+        } else {
+            base
         }
     }
 

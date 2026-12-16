@@ -13,7 +13,8 @@ enum class RecognitionMode(val labelFr: String, val shortLabel: String) {
 enum class AnimeThemeType(val labelFr: String) {
     OPENING("Opening"),
     ENDING("Ending"),
-    OST("OST")
+    OST("OST"),
+    INSERT_SONG("Insert Song")
 }
 
 @Serializable
@@ -177,18 +178,20 @@ data class ScrollPositionState(
 )
 
 data class SleepScheduleConfig(
-    val enabled: Boolean = false,
+    val enabled: Boolean = true,
     val startHour: Int = 23,
     val startMinute: Int = 30,
     val endHour: Int = 6,
     val endMinute: Int = 30,
     val requireWifi: Boolean = true,
-    val requireCharging: Boolean = false,
+    val requireCharging: Boolean = true,
+    val respectThermalGuard: Boolean = true,
+    val minBatteryPercent: Int = 20,
     val autoWriteTags: Boolean = true,
     val lockScreenPlayerEnabled: Boolean = true,
     val defaultMode: RecognitionMode = RecognitionMode.CLASSIC_MUSIC,
     val lastRunTimestamp: Long = 0L,
-    val lastRunSummary: String = "Aucune analyse nocturne exécutée"
+    val lastRunSummary: String = "Aucune maintenance nocturne exécutée"
 )
 
 data class ProfileCompleteness(
@@ -231,13 +234,14 @@ data class AnimePlaylistGroup(
     val openings: List<com.example.data.local.TrackEntity> = emptyList(),
     val endings: List<com.example.data.local.TrackEntity> = emptyList(),
     val osts: List<com.example.data.local.TrackEntity> = emptyList(),
+    val insertSongs: List<com.example.data.local.TrackEntity> = emptyList(),
     val catalogTracks: List<com.example.data.local.CatalogTrackEntity> = emptyList()
 ) {
     val allTracks: List<com.example.data.local.TrackEntity>
-        get() = openings + endings + osts
+        get() = openings + endings + osts + insertSongs
 
     val totalCount: Int
-        get() = openings.size + endings.size + osts.size
+        get() = openings.size + endings.size + osts.size + insertSongs.size
 }
 
 data class ArtistPlaylistGroup(
@@ -355,4 +359,13 @@ data class ListeningStatsSummary(
     val topTracks: List<com.example.data.local.TrackEntity> = emptyList(),
     val topWorks: List<RankedStatItem> = emptyList(),
     val topArtists: List<RankedStatItem> = emptyList()
+)
+
+data class FolderGroup(
+    val rawPath: String,
+    val name: String,
+    val displayPath: String,
+    val latestTimestampSec: Long,
+    val tracks: List<com.example.data.local.TrackEntity>,
+    val sampleTrack: com.example.data.local.TrackEntity?
 )

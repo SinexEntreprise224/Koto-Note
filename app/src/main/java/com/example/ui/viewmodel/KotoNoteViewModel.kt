@@ -6,7 +6,6 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.KotoNoteApp
-import com.example.data.duplicates.DuplicateAnalyzer
 import com.example.data.library.FileDeleteOutcome
 import com.example.data.local.AnalysisLogEntity
 import com.example.data.local.CatalogTrackEntity
@@ -25,12 +24,14 @@ import com.example.domain.model.AnimeTrackDraft
 import com.example.domain.model.ArtistPlaylistGroup
 import com.example.domain.model.CatalogOwnerType
 import com.example.domain.model.DuplicateGroup
+import com.example.domain.model.FolderGroup
 import com.example.domain.model.FolderRuleType
 import com.example.domain.model.IdentificationField
 import com.example.domain.model.IdentificationFilter
 import com.example.domain.model.ListeningStatsSummary
 import com.example.domain.model.LyricsAppearanceConfig
 import com.example.domain.model.LyricsFormat
+import com.example.domain.model.MaintenanceStatusSnapshot
 import com.example.domain.model.NameSimilarity
 import com.example.domain.model.ProbableEntityDuplicate
 import com.example.domain.model.RecognitionMode
@@ -38,7 +39,12 @@ import com.example.domain.model.SleepScheduleConfig
 import com.example.domain.model.SmartPlaylistGroup
 import com.example.domain.model.SortOption
 import com.example.domain.model.WorkCategory
+import com.example.player.PlaybackProgressState
 import com.example.player.PlaybackUiState
+import com.example.ui.components.folderDisplayName
+import com.example.ui.components.formatDisplayFolderPath
+import com.example.ui.components.matchesIdentificationFilter
+import com.example.ui.components.sortTracksByOption
 import com.example.widget.KotoNotePlayerWidget
 import com.example.widget.WidgetSyncManager
 import com.example.worker.SleepScanScheduler
@@ -50,14 +56,17 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 
 data class PendingLyricsExport(
     val track: TrackEntity,
@@ -83,11 +92,19 @@ class KotoNoteViewModel(application: Application) : AndroidViewModel(application
 
     val playbackState: StateFlow<PlaybackUiState> = playerController.uiState
 
-    val persistedUiState: StateFlow<PersistedUiState> = prefsStore.stateFlow
+    val playbackProgressState: StateFlow<PlaybackProgressState> = playerController.progressState
+
+    val persistedUiState: StateFlow<PersistedUiState> = prefsStore.uiSettingsFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, PersistedUiState())
 
     val allTracks: StateFlow<List<TrackEntity>> = repo.activeTracksFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val reviewCount: StateFlow<Int> = allTracks
+        .map { list -> list.count { !it.computeCompleteness().isComplete } }
+        .distinctUntilChanged()
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
     val recentTracks: StateFlow<List<TrackEntity>> = repo.recentTracksFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -116,6 +133,9 @@ class KotoNoteViewModel(application: Application) : AndroidViewModel(application
     val personalPlaylists: StateFlow<List<PersonalPlaylistEntity>> = repo.personalPlaylistsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val personalPlaylistTrackCounts: StateFlow<Map<Long, Int>> = repo.personalPlaylistTrackCountsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
     val smartPlaylists: StateFlow<List<SmartPlaylistGroup>> = repo.smartPlaylistsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -128,44 +148,38 @@ class KotoNoteViewModel(application: Application) : AndroidViewModel(application
     val dismissedDuplicatePairs: StateFlow<List<DismissedDuplicatePairEntity>> = repo.dismissedDuplicatePairsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val probableArtistDuplicates: StateFlow<List<ProbableEntityDuplicate>> = combine(
-        artistPlaylists,
-        dismissedDuplicatePairs
-    ) { artists, dismissed ->
-        DuplicateAnalyzer.findProbableArtistDuplicates(
-            artists = artists,
-            dismissedPairKeys = dismissed.map { it.pairKey }.toSet()
-        )
-    }.flowOn(Dispatchers.Default)
-        .catch { emit(emptyList()) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
-    val probableWorkDuplicates: StateFlow<List<ProbableEntityDuplicate>> = combine(
-        allWorkPlaylists,
-        dismissedDuplicatePairs
-    ) { works, dismissed ->
-        DuplicateAnalyzer.findProbableWorkDuplicates(
-            works = works,
-            dismissedPairKeys = dismissed.map { it.pairKey }.toSet()
-        )
-    }.flowOn(Dispatchers.Default)
-        .catch { emit(emptyList()) }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    private val _manualProbableDuplicates = MutableStateFlow<List<ProbableEntityDuplicate>?>(null)
 
     val allProbableEntityDuplicates: StateFlow<List<ProbableEntityDuplicate>> = combine(
-        probableArtistDuplicates,
-        probableWorkDuplicates
-    ) { artists, works ->
-        (artists + works)
+        app.maintenanceCoordinator.observeCachedProbableDuplicates(),
+        _manualProbableDuplicates,
+        dismissedDuplicatePairs
+    ) { cached, manual, dismissed ->
+        val dismissedKeys = dismissed.map { it.pairKey }.toSet()
+        (manual ?: cached)
+            .filter { it.pairKey !in dismissedKeys }
             .distinctBy { it.pairKey }
             .sortedByDescending { it.similarityPercent }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val probableArtistDuplicates: StateFlow<List<ProbableEntityDuplicate>> = allProbableEntityDuplicates
+        .map { list -> list.filter { it.entityKind == "ARTIST" } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val probableWorkDuplicates: StateFlow<List<ProbableEntityDuplicate>> = allProbableEntityDuplicates
+        .map { list -> list.filter { it.entityKind != "ARTIST" } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val favoriteTrackIds: StateFlow<Set<Long>> = repo.observeFavoriteTrackIds()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
 
     val queueItems: StateFlow<List<QueueItemWithTrack>> = repo.queueFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val queueSize: StateFlow<Int> = queueItems
+        .map { it.size }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
     val folderRules: StateFlow<List<FolderRuleEntity>> = repo.folderRulesFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -204,6 +218,78 @@ class KotoNoteViewModel(application: Application) : AndroidViewModel(application
     }.flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    private val libraryTrackSortFlow = persistedUiState
+        .map { it.trackSortOption }
+        .distinctUntilChanged()
+    private val libraryFolderSortFlow = persistedUiState
+        .map { it.folderSortOption }
+        .distinctUntilChanged()
+    private val libraryTrackIdFilterFlow = persistedUiState
+        .map { it.trackIdentificationFilter }
+        .distinctUntilChanged()
+
+    val librarySortedTracks: StateFlow<List<TrackEntity>> = combine(
+        filteredTracks,
+        libraryTrackSortFlow,
+        libraryTrackIdFilterFlow
+    ) { tracks, sortOption, idFilter ->
+        val filtered = if (idFilter == IdentificationFilter.ALL) {
+            tracks
+        } else {
+            tracks.filter { it.matchesIdentificationFilter(idFilter) }
+        }
+        sortTracksByOption(filtered, sortOption)
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val libraryFolderGroups: StateFlow<List<FolderGroup>> = combine(
+        allTracks,
+        _searchQuery,
+        libraryFolderSortFlow,
+        libraryTrackSortFlow,
+        libraryTrackIdFilterFlow
+    ) { tracks, query, folderSort, trackSort, idFilter ->
+        val q = query.trim().lowercase()
+        val grouped = tracks
+            .groupBy { it.folderPath }
+            .mapNotNull { (rawPath, list) ->
+                val filteredList = if (idFilter == IdentificationFilter.ALL) {
+                    list
+                } else {
+                    list.filter { it.matchesIdentificationFilter(idFilter) }
+                }
+                if (idFilter != IdentificationFilter.ALL && filteredList.isEmpty()) {
+                    null
+                } else {
+                    val name = folderDisplayName(rawPath)
+                    val displayPath = formatDisplayFolderPath(rawPath)
+                    val sample = filteredList.firstOrNull { !it.artworkLocalPath.isNullOrBlank() || !it.artworkRemoteUrl.isNullOrBlank() }
+                        ?: filteredList.firstOrNull()
+                    val latestTs = filteredList.maxOfOrNull { maxOf(it.dateModifiedSec, it.addedAt / 1000L) } ?: 0L
+                    FolderGroup(
+                        rawPath = rawPath,
+                        name = name,
+                        displayPath = displayPath,
+                        latestTimestampSec = latestTs,
+                        tracks = sortTracksByOption(filteredList, trackSort),
+                        sampleTrack = sample
+                    )
+                }
+            }
+            .filter { g ->
+                q.isEmpty() || g.name.lowercase().contains(q) || g.displayPath.lowercase().contains(q)
+            }
+        when (folderSort) {
+            SortOption.A_TO_Z -> grouped.sortedBy { it.name.lowercase() }
+            SortOption.Z_TO_A -> grouped.sortedByDescending { it.name.lowercase() }
+            SortOption.RECENT_FIRST -> grouped.sortedWith(
+                compareByDescending<FolderGroup> { it.latestTimestampSec }
+                    .thenBy { it.name.lowercase() }
+            )
+        }
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     val globalSearchResults: StateFlow<GlobalSearchResults> = combine(
         _globalSearchQuery,
         allTracks,
@@ -235,6 +321,7 @@ class KotoNoteViewModel(application: Application) : AndroidViewModel(application
                 val typeTag = when (item.themeType) {
                     AnimeThemeType.OPENING -> "opening op ${item.themeNumber ?: ""}"
                     AnimeThemeType.ENDING -> "ending ed ${item.themeNumber ?: ""}"
+                    AnimeThemeType.INSERT_SONG -> "insert song ost"
                     AnimeThemeType.OST -> "ost bande originale"
                     null -> if (item.ownerType != CatalogOwnerType.ARTIST) "ost" else ""
                 }
@@ -300,8 +387,15 @@ class KotoNoteViewModel(application: Application) : AndroidViewModel(application
     private val _identifyingTrackIds = MutableStateFlow<Set<Long>>(emptySet())
     val identifyingTrackIds: StateFlow<Set<Long>> = _identifyingTrackIds.asStateFlow()
 
-    private val _duplicateGroups = MutableStateFlow<List<DuplicateGroup>>(emptyList())
-    val duplicateGroups: StateFlow<List<DuplicateGroup>> = _duplicateGroups.asStateFlow()
+    val maintenanceStatus: StateFlow<MaintenanceStatusSnapshot> = app.maintenanceCoordinator.status
+
+    private val _manualDuplicateGroups = MutableStateFlow<List<DuplicateGroup>?>(null)
+    val duplicateGroups: StateFlow<List<DuplicateGroup>> = combine(
+        app.maintenanceCoordinator.observeCachedDuplicateGroups(),
+        _manualDuplicateGroups
+    ) { cached, manual ->
+        manual ?: cached
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _isAnalyzingDuplicates = MutableStateFlow(false)
     val isAnalyzingDuplicates: StateFlow<Boolean> = _isAnalyzingDuplicates.asStateFlow()
@@ -330,12 +424,8 @@ class KotoNoteViewModel(application: Application) : AndroidViewModel(application
     private val _pendingLyricsImportTrack = MutableStateFlow<TrackEntity?>(null)
     val pendingLyricsImportTrack: StateFlow<TrackEntity?> = _pendingLyricsImportTrack.asStateFlow()
 
-    private val sessionAutoRetryCount = mutableMapOf<Long, Int>()
-    private val profileRetryCount = mutableMapOf<String, Int>()
-    private val sessionCatalogSyncedKeys = mutableSetOf<String>()
     private var autoResearchJob: Job? = null
     private var profileResearchJob: Job? = null
-    private var catalogSyncJob: Job? = null
 
     init {
         playerController.connect()
@@ -351,29 +441,35 @@ class KotoNoteViewModel(application: Application) : AndroidViewModel(application
                 lastPositionMs = savedUi.playback.lastPositionMs
             )
         }
+        // Lightweight structural profile sync ONLY when entity metadata changes (never on playback ticks!)
         viewModelScope.launch {
-            allTracks.collect { tracks ->
-                runCatching {
-                    repo.syncMissingProfilesFromTracks()
-                    repo.rematchExistingCatalogsAgainstLibrary()
-                    val hasIncomplete = tracks.any { !it.computeCompleteness().isComplete }
-                    if (hasIncomplete && repo.recognitionEngine.isNetworkAvailable()) {
-                        scheduleAutoResearchIfNeeded(tracks)
+            repo.activeTracksFlow
+                .map { tracks ->
+                    tracks.map { t ->
+                        "${t.id}|${t.artist}|${t.animeTitle}|${t.ostWorkTitle}|${t.recognitionMode.name}|${t.confidenceStatus.name}"
                     }
                 }
+                .distinctUntilChanged()
+                .collect {
+                    runCatching { repo.syncMissingProfilesFromTracks() }
+                }
+        }
+        viewModelScope.launch {
+            if (repo.sleepDataStore.recordAppLaunchAndShouldRunLocalTrackers()) {
+                runCatching { repo.runAllLocalTrackersSilently(includeConsistency = true) }
             }
         }
         viewModelScope.launch {
-            combine(allWorkPlaylists, artistPlaylists) { works, artists ->
-                works to artists
-            }.collect { (works, artists) ->
-                runCatching {
-                    if (repo.recognitionEngine.isNetworkAvailable()) {
-                        scheduleProfileAutoResearchIfNeeded(works, artists)
-                        scheduleCatalogSyncIfNeeded(works, artists)
-                    }
+            repo.animeProfilesFlow
+                .map { works -> works.map { "${it.normalizedKey}|${it.displayName}" } }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect {
+                    runCatching { repo.runSilentAnimeAsArtistCleanup() }
                 }
-            }
+        }
+        viewModelScope.launch {
+            runCatching { app.maintenanceCoordinator.refreshStatusSnapshot() }
         }
     }
 
@@ -449,11 +545,17 @@ class KotoNoteViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch { prefsStore.updateLyricsAppearance(config) }
     }
 
+    private val scrollSaveJobs = ConcurrentHashMap<String, Job>()
+
     fun saveScrollPosition(key: String, index: Int, offset: Int) {
-        viewModelScope.launch { prefsStore.saveScrollPosition(key, index, offset) }
+        scrollSaveJobs[key]?.cancel()
+        scrollSaveJobs[key] = viewModelScope.launch {
+            delay(400L)
+            prefsStore.saveScrollPosition(key, index, offset)
+        }
     }
 
-    // Clickable entity cross-navigation
+    // Clickable entity cross-navigation (100% instant local navigation; catalog sync happens in nocturnal maintenance or explicit refresh button)
     fun openArtistPage(artistName: String) {
         val clean = artistName.trim()
         if (clean.isBlank()) return
@@ -465,7 +567,6 @@ class KotoNoteViewModel(application: Application) : AndroidViewModel(application
         _selectedWorkDetailKey.value = null
         _selectedArtistDetailKey.value = key
         _navigateToLibrarySignal.update { it + 1 }
-        refreshCatalogForOwner(CatalogOwnerType.ARTIST, clean, onlyIfMissing = true)
     }
 
     fun openWorkPage(workName: String, category: WorkCategory) {
@@ -485,12 +586,6 @@ class KotoNoteViewModel(application: Application) : AndroidViewModel(application
         _selectedArtistDetailKey.value = null
         _selectedWorkDetailKey.value = category to key
         _navigateToLibrarySignal.update { it + 1 }
-        val ownerType = when (category) {
-            WorkCategory.ANIME -> CatalogOwnerType.ANIME
-            WorkCategory.SERIES -> CatalogOwnerType.SERIES
-            WorkCategory.FILM -> CatalogOwnerType.FILM
-        }
-        refreshCatalogForOwner(ownerType, clean, onlyIfMissing = true)
     }
 
     fun openWorkByName(workName: String) {
@@ -504,27 +599,10 @@ class KotoNoteViewModel(application: Application) : AndroidViewModel(application
 
     fun selectWorkDetailInPlaylists(category: WorkCategory, workKey: String?) {
         _selectedWorkDetailKey.value = workKey?.let { category to it.lowercase() }
-        if (workKey != null) {
-            val match = allWorkPlaylists.value.firstOrNull {
-                it.workCategory == category && it.animeTitle.equals(workKey, ignoreCase = true)
-            }
-            val ownerType = when (category) {
-                WorkCategory.ANIME -> CatalogOwnerType.ANIME
-                WorkCategory.SERIES -> CatalogOwnerType.SERIES
-                WorkCategory.FILM -> CatalogOwnerType.FILM
-            }
-            refreshCatalogForOwner(ownerType, match?.animeTitle ?: workKey, onlyIfMissing = true)
-        }
     }
 
     fun selectArtistDetailInPlaylists(artistKey: String?) {
         _selectedArtistDetailKey.value = artistKey?.lowercase()
-        if (artistKey != null) {
-            val match = artistPlaylists.value.firstOrNull {
-                it.artistName.equals(artistKey, ignoreCase = true)
-            }
-            refreshCatalogForOwner(CatalogOwnerType.ARTIST, match?.artistName ?: artistKey, onlyIfMissing = true)
-        }
     }
 
     fun clearEntityDetailTarget() {
@@ -548,7 +626,17 @@ class KotoNoteViewModel(application: Application) : AndroidViewModel(application
         _statusBanner.value = null
     }
 
-    fun scanLibrary(enrich: Boolean = true, silent: Boolean = true) {
+    fun scanLibraryIfEmptyOnly() {
+        if (_isScanning.value) return
+        viewModelScope.launch {
+            val count = runCatching { repo.countActiveTracksOnce() }.getOrDefault(0)
+            if (count == 0) {
+                scanLibrary(enrich = false, silent = true)
+            }
+        }
+    }
+
+    fun scanLibrary(enrich: Boolean = false, silent: Boolean = true) {
         if (_isScanning.value) return
         viewModelScope.launch {
             if (!silent) _isScanning.value = true
@@ -557,7 +645,9 @@ class KotoNoteViewModel(application: Application) : AndroidViewModel(application
                     triggerType = if (silent) "AUTO_BG" else "MANUEL",
                     enrichNewAndUnidentified = enrich
                 )
-                repo.rematchExistingCatalogsAgainstLibrary()
+                if (enrich) {
+                    repo.rematchExistingCatalogsAgainstLibrary()
+                }
             }
             if (!silent) _isScanning.value = false
         }
@@ -624,134 +714,6 @@ class KotoNoteViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch { repo.clearQueue() }
     }
 
-    private fun scheduleAutoResearchIfNeeded(tracks: List<TrackEntity>) {
-        if (autoResearchJob?.isActive == true || _isScanning.value) return
-        val eligible = tracks.filter { t ->
-            !t.computeCompleteness().isComplete &&
-                (sessionAutoRetryCount[t.id] ?: 0) < 3
-        }
-        if (eligible.isEmpty()) return
-
-        autoResearchJob = viewModelScope.launch {
-            _autoResearchActive.value = true
-            try {
-                for (track in eligible.take(8)) {
-                    if (!repo.recognitionEngine.isNetworkAvailable()) break
-                    if (track.id in _identifyingTrackIds.value) continue
-                    sessionAutoRetryCount[track.id] = (sessionAutoRetryCount[track.id] ?: 0) + 1
-                    _identifyingTrackIds.value = _identifyingTrackIds.value + track.id
-                    runCatching {
-                        val updated = repo.identifySingleTrack(
-                            track = track,
-                            modeOverride = if (track.modeValidated) track.recognitionMode else null
-                        )
-                        playerController.updateActiveTrackMetadata(updated)
-                    }
-                    _identifyingTrackIds.value = _identifyingTrackIds.value - track.id
-                    delay(1200L)
-                }
-                runCatching { repo.rematchExistingCatalogsAgainstLibrary() }
-            } finally {
-                _autoResearchActive.value = false
-            }
-        }
-    }
-
-    private fun scheduleProfileAutoResearchIfNeeded(
-        works: List<AnimePlaylistGroup>,
-        artists: List<ArtistPlaylistGroup>
-    ) {
-        if (profileResearchJob?.isActive == true) return
-        val hasAnyEligible = works.any { g ->
-            !g.completeness.isComplete && (profileRetryCount["work:${g.animeTitle.lowercase()}"] ?: 0) < 4
-        } || artists.any { g ->
-            !g.completeness.isComplete && (profileRetryCount["artist:${g.artistName.lowercase()}"] ?: 0) < 4
-        }
-        if (!hasAnyEligible) return
-
-        profileResearchJob = viewModelScope.launch {
-            _profileResearchActive.value = true
-            try {
-                while (repo.recognitionEngine.isNetworkAvailable()) {
-                    val incompleteWorks = allWorkPlaylists.value.filter { g ->
-                        !g.completeness.isComplete && (profileRetryCount["work:${g.animeTitle.lowercase()}"] ?: 0) < 4
-                    }
-                    val incompleteArtists = artistPlaylists.value.filter { g ->
-                        !g.completeness.isComplete && (profileRetryCount["artist:${g.artistName.lowercase()}"] ?: 0) < 4
-                    }
-                    if (incompleteWorks.isEmpty() && incompleteArtists.isEmpty()) break
-
-                    for (work in incompleteWorks.take(8)) {
-                        if (!repo.recognitionEngine.isNetworkAvailable()) break
-                        val key = "work:${work.animeTitle.lowercase()}"
-                        profileRetryCount[key] = (profileRetryCount[key] ?: 0) + 1
-                        _searchingProfileKeys.value = _searchingProfileKeys.value + key
-                        runCatching { repo.enrichSingleWorkProfile(work.animeTitle, work.workCategory) }
-                        _searchingProfileKeys.value = _searchingProfileKeys.value - key
-                        delay(700L)
-                    }
-                    for (artist in incompleteArtists.take(8)) {
-                        if (!repo.recognitionEngine.isNetworkAvailable()) break
-                        val key = "artist:${artist.artistName.lowercase()}"
-                        profileRetryCount[key] = (profileRetryCount[key] ?: 0) + 1
-                        _searchingProfileKeys.value = _searchingProfileKeys.value + key
-                        runCatching { repo.enrichSingleArtistProfile(artist.artistName) }
-                        _searchingProfileKeys.value = _searchingProfileKeys.value - key
-                        delay(700L)
-                    }
-                    delay(1500L)
-                }
-            } finally {
-                _profileResearchActive.value = false
-            }
-        }
-    }
-
-    private fun scheduleCatalogSyncIfNeeded(
-        works: List<AnimePlaylistGroup>,
-        artists: List<ArtistPlaylistGroup>
-    ) {
-        if (catalogSyncJob?.isActive == true) return
-        val pendingArtists = artists.filter { g ->
-            g.catalogTracks.isEmpty() && "ARTIST:${g.artistName.lowercase()}" !in sessionCatalogSyncedKeys
-        }
-        val pendingWorks = works.filter { g ->
-            val ownerType = when (g.workCategory) {
-                WorkCategory.ANIME -> CatalogOwnerType.ANIME
-                WorkCategory.SERIES -> CatalogOwnerType.SERIES
-                WorkCategory.FILM -> CatalogOwnerType.FILM
-            }
-            g.catalogTracks.isEmpty() && "${ownerType.name}:${g.animeTitle.lowercase()}" !in sessionCatalogSyncedKeys
-        }
-        if (pendingArtists.isEmpty() && pendingWorks.isEmpty()) return
-
-        catalogSyncJob = viewModelScope.launch {
-            for (artist in pendingArtists.take(10)) {
-                if (!repo.recognitionEngine.isNetworkAvailable()) break
-                val syncKey = "ARTIST:${artist.artistName.lowercase()}"
-                sessionCatalogSyncedKeys.add(syncKey)
-                _syncingCatalogKeys.update { it + syncKey }
-                runCatching { repo.fetchAndMatchCatalogForOwner(CatalogOwnerType.ARTIST, artist.artistName) }
-                _syncingCatalogKeys.update { it - syncKey }
-                delay(450L)
-            }
-            for (work in pendingWorks.take(10)) {
-                if (!repo.recognitionEngine.isNetworkAvailable()) break
-                val ownerType = when (work.workCategory) {
-                    WorkCategory.ANIME -> CatalogOwnerType.ANIME
-                    WorkCategory.SERIES -> CatalogOwnerType.SERIES
-                    WorkCategory.FILM -> CatalogOwnerType.FILM
-                }
-                val syncKey = "${ownerType.name}:${work.animeTitle.lowercase()}"
-                sessionCatalogSyncedKeys.add(syncKey)
-                _syncingCatalogKeys.update { it + syncKey }
-                runCatching { repo.fetchAndMatchCatalogForOwner(ownerType, work.animeTitle) }
-                _syncingCatalogKeys.update { it - syncKey }
-                delay(450L)
-            }
-        }
-    }
-
     fun refreshCatalogForOwner(
         ownerType: CatalogOwnerType,
         ownerDisplayName: String,
@@ -766,8 +728,11 @@ class KotoNoteViewModel(application: Application) : AndroidViewModel(application
             return
         }
         viewModelScope.launch {
+            if (ownerType == CatalogOwnerType.ARTIST && repo.isWorkBlockedAsArtist(clean)) {
+                runCatching { repo.runSilentAnimeAsArtistCleanup() }
+                return@launch
+            }
             if (!repo.recognitionEngine.isNetworkAvailable()) return@launch
-            sessionCatalogSyncedKeys.add(syncKey)
             _syncingCatalogKeys.update { it + syncKey }
             runCatching {
                 repo.fetchAndMatchCatalogForOwner(ownerType, clean)
@@ -812,6 +777,10 @@ class KotoNoteViewModel(application: Application) : AndroidViewModel(application
 
     fun reIdentifyArtistProfile(artistName: String) {
         viewModelScope.launch {
+            if (repo.isWorkBlockedAsArtist(artistName)) {
+                runCatching { repo.runSilentAnimeAsArtistCleanup() }
+                return@launch
+            }
             val key = "artist:${artistName.trim().lowercase()}"
             _searchingProfileKeys.value = _searchingProfileKeys.value + key
             runCatching {
@@ -824,8 +793,7 @@ class KotoNoteViewModel(application: Application) : AndroidViewModel(application
 
     fun reIdentifyAllIncompleteWorks(category: WorkCategory) {
         profileResearchJob?.cancel()
-        profileRetryCount.keys.filter { it.startsWith("work:") }.forEach { profileRetryCount.remove(it) }
-        viewModelScope.launch {
+        profileResearchJob = viewModelScope.launch {
             val list = allWorkPlaylists.value.filter { it.workCategory == category && !it.completeness.isComplete }
             if (list.isEmpty()) return@launch
             _profileResearchActive.value = true
@@ -844,8 +812,7 @@ class KotoNoteViewModel(application: Application) : AndroidViewModel(application
 
     fun reIdentifyAllIncompleteArtists() {
         profileResearchJob?.cancel()
-        profileRetryCount.keys.filter { it.startsWith("artist:") }.forEach { profileRetryCount.remove(it) }
-        viewModelScope.launch {
+        profileResearchJob = viewModelScope.launch {
             val list = artistPlaylists.value.filter { !it.completeness.isComplete }
             if (list.isEmpty()) return@launch
             _profileResearchActive.value = true
@@ -909,6 +876,10 @@ class KotoNoteViewModel(application: Application) : AndroidViewModel(application
     ) {
         if (name.isBlank()) return
         viewModelScope.launch {
+            if (repo.isWorkBlockedAsArtist(name)) {
+                runCatching { repo.runSilentAnimeAsArtistCleanup() }
+                return@launch
+            }
             val key = "artist:${name.trim().lowercase()}"
             _searchingProfileKeys.value = _searchingProfileKeys.value + key
             repo.saveManualArtistProfile(
@@ -920,7 +891,9 @@ class KotoNoteViewModel(application: Application) : AndroidViewModel(application
                 autoSearchMissing = autoSearchMissing
             )
             _searchingProfileKeys.value = _searchingProfileKeys.value - key
-            refreshCatalogForOwner(CatalogOwnerType.ARTIST, name, onlyIfMissing = true)
+            if (!repo.isWorkBlockedAsArtist(name)) {
+                refreshCatalogForOwner(CatalogOwnerType.ARTIST, name, onlyIfMissing = true)
+            }
         }
     }
 
@@ -1016,7 +989,6 @@ class KotoNoteViewModel(application: Application) : AndroidViewModel(application
             return
         }
         autoResearchJob?.cancel()
-        sessionAutoRetryCount.clear()
         autoResearchJob = viewModelScope.launch {
             _autoResearchActive.value = true
             try {
@@ -1085,6 +1057,19 @@ class KotoNoteViewModel(application: Application) : AndroidViewModel(application
     // Personal Playlists
     fun observeTracksInPersonalPlaylist(playlistId: Long): Flow<List<TrackEntity>> =
         repo.observeTracksInPersonalPlaylist(playlistId)
+
+    fun playAllPersonalPlaylists() {
+        viewModelScope.launch {
+            val playlists = personalPlaylists.value
+            if (playlists.isEmpty()) return@launch
+            val tracks = playlists.flatMap { pl ->
+                runCatching { repo.observeTracksInPersonalPlaylist(pl.id).first() }.getOrDefault(emptyList())
+            }.distinctBy { it.id }
+            if (tracks.isNotEmpty()) {
+                playTracksAndSyncQueue(tracks, 0)
+            }
+        }
+    }
 
     fun createPersonalPlaylist(name: String, initialTrackId: Long? = null) {
         if (name.isBlank()) return
@@ -1190,9 +1175,14 @@ class KotoNoteViewModel(application: Application) : AndroidViewModel(application
             _isAnalyzingDuplicates.value = true
             try {
                 runCatching {
-                    repo.computeDuplicates()
-                }.onSuccess { groups ->
-                    _duplicateGroups.value = groups
+                    val groups = repo.computeDuplicates()
+                    val probable = repo.computeProbableEntityDuplicatesOnce()
+                    groups to probable
+                }.onSuccess { (groups, probable) ->
+                    _manualDuplicateGroups.value = groups
+                    _manualProbableDuplicates.value = probable
+                    app.maintenanceCoordinator.saveCachedDuplicateGroups(groups)
+                    app.maintenanceCoordinator.saveCachedProbableDuplicates(probable)
                 }.onFailure { err ->
                     _statusBanner.value = "Analyse des doublons interrompue : ${err.localizedMessage ?: "erreur interne"}"
                 }
@@ -1235,6 +1225,8 @@ class KotoNoteViewModel(application: Application) : AndroidViewModel(application
                     )
                 }
                 repo.rematchExistingCatalogsAgainstLibrary()
+                _manualProbableDuplicates.update { list -> list?.filterNot { it.pairKey == candidate.pairKey } }
+                app.maintenanceCoordinator.removeCachedProbableDuplicatePair(candidate.pairKey)
             }.onFailure {
                 _statusBanner.value = "Impossible de fusionner ces deux fiches"
             }
@@ -1287,6 +1279,27 @@ class KotoNoteViewModel(application: Application) : AndroidViewModel(application
             )
             val updated = repo.sleepDataStore.getCurrent()
             SleepScanScheduler.applySchedule(app, updated)
+            app.maintenanceCoordinator.refreshStatusSnapshot()
+        }
+    }
+
+    fun updateMaintenanceGuards(respectThermalGuard: Boolean, minBatteryPercent: Int) {
+        viewModelScope.launch {
+            repo.sleepDataStore.updateMaintenanceGuards(respectThermalGuard, minBatteryPercent)
+            val updated = repo.sleepDataStore.getCurrent()
+            SleepScanScheduler.applySchedule(app, updated)
+            app.maintenanceCoordinator.refreshStatusSnapshot()
+        }
+    }
+
+    fun runNocturnalMaintenanceNowIfReady() {
+        viewModelScope.launch {
+            val status = app.maintenanceCoordinator.refreshStatusSnapshot()
+            _statusBanner.value = if (status.deviceReady) {
+                "Conditions réunies : lancement de la maintenance..."
+            } else {
+                status.blockReason ?: "Conditions nocturnes non réunies"
+            }
         }
     }
 
@@ -1413,13 +1426,28 @@ class KotoNoteViewModel(application: Application) : AndroidViewModel(application
     fun handleWidgetLaunchAction(action: String?) {
         if (action.isNullOrBlank()) return
         viewModelScope.launch {
+            when (action) {
+                KotoNotePlayerWidget.ACTION_SHUFFLE -> {
+                    playerController.toggleShuffle()
+                    runCatching { WidgetSyncManager.syncFromApp(app) }
+                    return@launch
+                }
+                KotoNotePlayerWidget.ACTION_REPEAT -> {
+                    playerController.cycleRepeatMode()
+                    runCatching { WidgetSyncManager.syncFromApp(app) }
+                    return@launch
+                }
+            }
             val activeTrack = playbackState.value.currentTrack
             if (activeTrack != null) {
                 when (action) {
                     KotoNotePlayerWidget.ACTION_PLAY_PAUSE -> playerController.togglePlayPause()
                     KotoNotePlayerWidget.ACTION_NEXT -> playerController.skipNext()
                     KotoNotePlayerWidget.ACTION_PREV -> playerController.skipPrevious()
+                    KotoNotePlayerWidget.ACTION_SEEK_BACK_10 -> playerController.seekBack10s()
+                    KotoNotePlayerWidget.ACTION_SEEK_FORWARD_10 -> playerController.seekForward10s()
                 }
+                runCatching { WidgetSyncManager.syncFromApp(app) }
                 return@launch
             }
             val queue = repo.queueFlow.first().map { it.track }
@@ -1434,6 +1462,7 @@ class KotoNoteViewModel(application: Application) : AndroidViewModel(application
                 else -> baseIndex
             }
             playTracksAndSyncQueue(library, targetIndex)
+            runCatching { WidgetSyncManager.syncFromApp(app) }
         }
     }
 

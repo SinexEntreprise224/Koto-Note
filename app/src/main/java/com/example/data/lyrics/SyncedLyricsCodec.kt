@@ -32,9 +32,56 @@ object SyncedLyricsCodec {
     private val attrDurRegex = Regex("dur\\s*=\\s*[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
     private val txtTimestampPrefixRegex = Regex("^\\s*(?:\\[?(\\d{1,2}:\\d{2}(?::\\d{2})?(?:[.,:]\\d{1,3})?)]?)\\s*[-|]?\\s*(.+)$")
 
+    private val metaRegex = Regex("^\\[(ti|ar|al|au|by|offset|length|re|ve|la):.*]$", RegexOption.IGNORE_CASE)
+    private val htmlTagRegex = Regex("<[^>]+>")
+
+    private val validationCacheLock = Any()
+    private val validationCache = object : LinkedHashMap<String, Boolean>(256, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>?): Boolean = size > 1024
+    }
+
     fun hasValidSyncedTimecodes(raw: String?): Boolean {
         if (raw.isNullOrBlank()) return false
-        val parsed = parse(raw)
+        synchronized(validationCacheLock) {
+            validationCache[raw]?.let { return it }
+        }
+        val result = computeHasValidSyncedTimecodes(raw)
+        synchronized(validationCacheLock) {
+            validationCache[raw] = result
+        }
+        return result
+    }
+
+    private fun computeHasValidSyncedTimecodes(raw: String): Boolean {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return false
+        // Fast path for canonical LRC stored in Room (avoids full line splitting/sorting/LrcWord allocations)
+        if (!trimmed.contains("<tt", ignoreCase = true) &&
+            !trimmed.startsWith("WEBVTT", ignoreCase = true) &&
+            !srtTimeLineRegex.containsMatchIn(trimmed)
+        ) {
+            var idx = 0
+            val len = trimmed.length
+            var hasLrcTag = false
+            while (idx < len) {
+                val nl = trimmed.indexOf('\n', idx).let { if (it < 0) len else it }
+                val line = trimmed.substring(idx, nl).trim()
+                idx = nl + 1
+                if (line.isEmpty()) continue
+                if (metaRegex.matches(line)) continue
+                val lastMatch = lrcLineTagRegex.findAll(line).lastOrNull()
+                if (lastMatch != null) {
+                    hasLrcTag = true
+                    val body = line.substring(lastMatch.range.last + 1)
+                        .replace(enhancedWordRegex, "$4")
+                        .replace(htmlTagRegex, "")
+                        .trim()
+                    if (body.isNotEmpty()) return true
+                }
+            }
+            if (hasLrcTag) return false
+        }
+        val parsed = parse(trimmed)
         return parsed.isNotEmpty() && parsed.any { it.text.isNotBlank() }
     }
 

@@ -47,6 +47,7 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOff
+import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
@@ -56,6 +57,10 @@ import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.RepeatOne
+import androidx.compose.material.icons.rounded.Replay10
+import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material3.AlertDialog
@@ -73,6 +78,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.media3.common.Player
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -92,6 +98,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -100,6 +108,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Scale
 import com.example.data.local.PersonalPlaylistEntity
 import com.example.data.local.TrackEntity
 import com.example.data.local.computeCompleteness
@@ -253,12 +263,15 @@ fun formatFileSize(bytes: Long): String {
     return if (mb >= 1.0) "%.1f Mo".format(mb) else "${bytes / 1024L} Ko"
 }
 
+private val STORAGE_EMULATED_REGEX = Regex("^/storage/emulated/\\d+")
+private val SDCARD_REGEX = Regex("^/sdcard")
+
 fun formatDisplayFolderPath(rawPath: String): String {
     val clean = rawPath.trim().trimEnd('/')
     if (clean.isEmpty() || clean == "/") return "/Stockage interne"
     val normalized = clean
-        .replace(Regex("^/storage/emulated/\\d+"), "/Stockage interne")
-        .replace(Regex("^/sdcard"), "/Stockage interne")
+        .replace(STORAGE_EMULATED_REGEX, "/Stockage interne")
+        .replace(SDCARD_REGEX, "/Stockage interne")
     return if (normalized.startsWith("/")) normalized else "/Stockage interne/$normalized"
 }
 
@@ -322,9 +335,23 @@ fun FolderTileIcon(
     size: Dp = 52.dp,
     modifier: Modifier = Modifier
 ) {
-    val artModel: Any? = remember(sampleTrack?.artworkLocalPath, sampleTrack?.artworkRemoteUrl) {
-        val local = sampleTrack?.artworkLocalPath?.let { File(it) }?.takeIf { it.exists() }
-        local ?: sampleTrack?.artworkRemoteUrl
+    val context = LocalContext.current
+    val targetPx = with(LocalDensity.current) { size.roundToPx().coerceAtLeast(48) }
+    val localPath = sampleTrack?.artworkLocalPath?.takeIf { it.isNotBlank() }
+    val remoteUrl = sampleTrack?.artworkRemoteUrl?.takeIf { it.isNotBlank() }
+    val artData: Any? = remember(localPath, remoteUrl) {
+        localPath?.let { File(it) } ?: remoteUrl
+    }
+    var imageFailed by remember(artData) { mutableStateOf(false) }
+    val imageRequest = remember(artData, targetPx, context) {
+        artData?.let { data ->
+            ImageRequest.Builder(context)
+                .data(data)
+                .size(targetPx)
+                .scale(Scale.FILL)
+                .crossfade(false)
+                .build()
+        }
     }
 
     Box(
@@ -334,11 +361,12 @@ fun FolderTileIcon(
             .background(MaterialTheme.colorScheme.surfaceContainerHigh),
         contentAlignment = Alignment.Center
     ) {
-        if (artModel != null) {
+        if (imageRequest != null && !imageFailed) {
             AsyncImage(
-                model = artModel,
+                model = imageRequest,
                 contentDescription = "Aperçu du dossier",
                 contentScale = ContentScale.Crop,
+                onError = { imageFailed = true },
                 modifier = Modifier.fillMaxSize()
             )
             Box(
@@ -608,9 +636,23 @@ fun TrackCoverArt(
     cornerRadius: Dp = 12.dp,
     modifier: Modifier = Modifier
 ) {
-    val model: Any? = remember(track.artworkLocalPath, track.artworkRemoteUrl) {
-        val local = track.artworkLocalPath?.let { File(it) }?.takeIf { it.exists() }
-        local ?: track.artworkRemoteUrl
+    val context = LocalContext.current
+    val targetPx = with(LocalDensity.current) { size.roundToPx().coerceAtLeast(48) }
+    val localPath = track.artworkLocalPath?.takeIf { it.isNotBlank() }
+    val remoteUrl = track.artworkRemoteUrl?.takeIf { it.isNotBlank() }
+    val artData: Any? = remember(localPath, remoteUrl) {
+        localPath?.let { File(it) } ?: remoteUrl
+    }
+    var imageFailed by remember(artData) { mutableStateOf(false) }
+    val imageRequest = remember(artData, targetPx, context) {
+        artData?.let { data ->
+            ImageRequest.Builder(context)
+                .data(data)
+                .size(targetPx)
+                .scale(Scale.FILL)
+                .crossfade(false)
+                .build()
+        }
     }
     val gradient = when (track.recognitionMode) {
         RecognitionMode.ANIME -> listOf(Color(0xFF14283D), Color(0xFF1E1E26))
@@ -625,11 +667,12 @@ fun TrackCoverArt(
             .background(Brush.linearGradient(gradient)),
         contentAlignment = Alignment.Center
     ) {
-        if (model != null) {
+        if (imageRequest != null && !imageFailed) {
             AsyncImage(
-                model = model,
+                model = imageRequest,
                 contentDescription = "Pochette de ${track.title}",
                 contentScale = ContentScale.Crop,
+                onError = { imageFailed = true },
                 modifier = Modifier.fillMaxSize()
             )
         } else {
@@ -810,14 +853,11 @@ fun TrackListRow(
     modifier: Modifier = Modifier
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
-    val bgColor by animateColorAsState(
-        targetValue = if (isPlayingNow) {
-            MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
-        } else {
-            Color.Transparent
-        },
-        label = "trackRowBg"
-    )
+    val bgColor = if (isPlayingNow) {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
+    } else {
+        Color.Transparent
+    }
 
     Column(
         modifier = modifier
@@ -1119,9 +1159,17 @@ fun MiniPlayerBar(
     onSkipNext: () -> Unit,
     onOpenQueue: () -> Unit,
     onSkipPrevious: (() -> Unit)? = null,
+    shuffleEnabled: Boolean = false,
+    repeatMode: Int = Player.REPEAT_MODE_OFF,
+    onSeekBack10s: (() -> Unit)? = null,
+    onSeekForward10s: (() -> Unit)? = null,
+    onToggleShuffle: (() -> Unit)? = null,
+    onCycleRepeat: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val progress = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
+
+    val hasUnifiedControls = onSeekBack10s != null || onSeekForward10s != null || onToggleShuffle != null || onCycleRepeat != null
 
     Surface(
         color = MaterialTheme.colorScheme.surfaceVariant,
@@ -1138,10 +1186,10 @@ fun MiniPlayerBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = if (hasUnifiedControls) 0.dp else 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TrackCoverArt(track = track, size = 40.dp, cornerRadius = 20.dp)
+                TrackCoverArt(track = track, size = 38.dp, cornerRadius = 19.dp)
                 Spacer(Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
@@ -1153,62 +1201,161 @@ fun MiniPlayerBar(
                     )
                     Text(
                         text = track.artist.ifBlank { track.animeTitle ?: track.ostWorkTitle ?: "Hors ligne" },
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                if (onSkipPrevious != null) {
+                if (!hasUnifiedControls) {
+                    if (onSkipPrevious != null) {
+                        IconButton(
+                            onClick = onSkipPrevious,
+                            modifier = Modifier.testTag("mini_player_prev_btn")
+                        ) {
+                            Icon(
+                                Icons.Rounded.SkipPrevious,
+                                contentDescription = "Précédent",
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
                     IconButton(
-                        onClick = onSkipPrevious,
-                        modifier = Modifier
-                            .size(38.dp)
-                            .testTag("mini_player_prev_btn")
+                        onClick = onTogglePlayPause,
+                        modifier = Modifier.testTag("mini_player_play_btn")
                     ) {
                         Icon(
-                            Icons.Rounded.SkipPrevious,
-                            contentDescription = "Précédent",
-                            tint = Color.White
+                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (isPlaying) "Pause" else "Lire",
+                            tint = Color.White,
+                            modifier = Modifier.size(26.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = onSkipNext,
+                        modifier = Modifier.testTag("mini_player_next_btn")
+                    ) {
+                        Icon(
+                            Icons.Rounded.SkipNext,
+                            contentDescription = "Suivant",
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp)
                         )
                     }
                 }
                 IconButton(
-                    onClick = onTogglePlayPause,
-                    modifier = Modifier
-                        .size(42.dp)
-                        .testTag("mini_player_play_btn")
-                ) {
-                    Icon(
-                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = if (isPlaying) "Pause" else "Lire",
-                        tint = Color.White,
-                        modifier = Modifier.size(28.dp)
-                    )
-                }
-                IconButton(
-                    onClick = onSkipNext,
-                    modifier = Modifier
-                        .size(38.dp)
-                        .testTag("mini_player_next_btn")
-                ) {
-                    Icon(
-                        Icons.Rounded.SkipNext,
-                        contentDescription = "Suivant",
-                        tint = Color.White
-                    )
-                }
-                IconButton(
                     onClick = onOpenQueue,
-                    modifier = Modifier
-                        .size(38.dp)
-                        .testTag("mini_player_queue_btn")
+                    modifier = Modifier.testTag("mini_player_queue_btn")
                 ) {
                     Icon(
                         Icons.AutoMirrored.Rounded.QueueMusic,
                         contentDescription = "File d'attente",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
                     )
+                }
+            }
+            if (hasUnifiedControls) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (onToggleShuffle != null) {
+                        IconButton(
+                            onClick = onToggleShuffle,
+                            modifier = Modifier.testTag("mini_player_shuffle_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Shuffle,
+                                contentDescription = if (shuffleEnabled) "Lecture aléatoire activée" else "Lecture dans l'ordre",
+                                tint = if (shuffleEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                    if (onSkipPrevious != null) {
+                        IconButton(
+                            onClick = onSkipPrevious,
+                            modifier = Modifier.testTag("mini_player_prev_btn")
+                        ) {
+                            Icon(
+                                Icons.Rounded.SkipPrevious,
+                                contentDescription = "Précédent",
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                    if (onSeekBack10s != null) {
+                        IconButton(
+                            onClick = onSeekBack10s,
+                            modifier = Modifier.testTag("mini_player_seek_back_10s_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Replay10,
+                                contentDescription = "Reculer de 10 secondes",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = onTogglePlayPause,
+                        modifier = Modifier.testTag("mini_player_play_btn")
+                    ) {
+                        Icon(
+                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            contentDescription = if (isPlaying) "Pause" else "Lire",
+                            tint = Color.White,
+                            modifier = Modifier.size(26.dp)
+                        )
+                    }
+                    if (onSeekForward10s != null) {
+                        IconButton(
+                            onClick = onSeekForward10s,
+                            modifier = Modifier.testTag("mini_player_seek_forward_10s_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Forward10,
+                                contentDescription = "Avancer de 10 secondes",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                    IconButton(
+                        onClick = onSkipNext,
+                        modifier = Modifier.testTag("mini_player_next_btn")
+                    ) {
+                        Icon(
+                            Icons.Rounded.SkipNext,
+                            contentDescription = "Suivant",
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                    if (onCycleRepeat != null) {
+                        val repeatDesc = when (repeatMode) {
+                            Player.REPEAT_MODE_ONE -> "Répéter une chanson"
+                            Player.REPEAT_MODE_ALL -> "Répéter tout"
+                            else -> "Lecture continue"
+                        }
+                        IconButton(
+                            onClick = onCycleRepeat,
+                            modifier = Modifier.testTag("mini_player_repeat_btn")
+                        ) {
+                            Icon(
+                                imageVector = if (repeatMode == Player.REPEAT_MODE_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                                contentDescription = repeatDesc,
+                                tint = if (repeatMode != Player.REPEAT_MODE_OFF) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
                 }
             }
             LinearProgressIndicator(

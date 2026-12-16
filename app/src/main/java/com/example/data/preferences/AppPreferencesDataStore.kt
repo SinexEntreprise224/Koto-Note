@@ -15,11 +15,13 @@ import com.example.domain.model.ScrollPositionState
 import com.example.domain.model.SortOption
 import com.example.domain.model.WorkCategory
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.util.concurrent.ConcurrentHashMap
 
 private val Context.uiStateDataStore by preferencesDataStore(name = "kotonote_ui_state")
 
@@ -57,6 +59,8 @@ class AppPreferencesDataStore(private val context: Context) {
         ignoreUnknownKeys = true
         encodeDefaults = true
     }
+
+    private val lastSavedScrollByKey = ConcurrentHashMap<String, ScrollPositionState>()
 
     private object Keys {
         val SHUFFLE_ENABLED = booleanPreferencesKey("playback_shuffle")
@@ -115,6 +119,15 @@ class AppPreferencesDataStore(private val context: Context) {
             scrollPositions = scrollMap
         )
     }
+
+    /**
+     * Flux UI pur : ignore les mises à jour fréquentes de position de lecture (lastTrackId / lastPositionMs)
+     * afin qu'une sauvegarde de position à la pause ou toutes les 30s ne recompose jamais l'arborescence UI.
+     */
+    val uiSettingsFlow: Flow<PersistedUiState> = stateFlow
+        .distinctUntilChanged { old, new ->
+            old.copy(playback = PersistedPlaybackPrefs()) == new.copy(playback = PersistedPlaybackPrefs())
+        }
 
     suspend fun getCurrent(): PersistedUiState = stateFlow.first()
 
@@ -192,11 +205,15 @@ class AppPreferencesDataStore(private val context: Context) {
 
     suspend fun saveScrollPosition(key: String, index: Int, offset: Int) {
         if (key.isBlank()) return
+        val next = ScrollPositionState(index = index.coerceAtLeast(0), offset = offset.coerceAtLeast(0))
+        if (lastSavedScrollByKey[key] == next) return
+        lastSavedScrollByKey[key] = next
         context.uiStateDataStore.edit { prefs ->
             val currentMap = prefs[Keys.SCROLL_POSITIONS_JSON]?.let { raw ->
                 runCatching { json.decodeFromString<Map<String, ScrollPositionState>>(raw) }.getOrNull()
             }?.toMutableMap() ?: mutableMapOf()
-            currentMap[key] = ScrollPositionState(index = index.coerceAtLeast(0), offset = offset.coerceAtLeast(0))
+            if (currentMap[key] == next) return@edit
+            currentMap[key] = next
             // Keep bounded size (most recent 160 routes/pages)
             if (currentMap.size > 160) {
                 val oldestKey = currentMap.keys.firstOrNull()

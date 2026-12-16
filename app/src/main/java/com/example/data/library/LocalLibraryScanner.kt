@@ -193,7 +193,14 @@ class LocalLibraryScanner(
                             audioSignature = extracted.audioSignature,
                             fileMissing = false,
                             syncedLyricsLrc = existing.syncedLyricsLrc ?: extracted.sidecarLrc,
-                            artworkLocalPath = existing.artworkLocalPath ?: extracted.artworkLocalPath
+                            artworkLocalPath = existing.artworkLocalPath ?: extracted.artworkLocalPath,
+                            composer = existing.composer.ifBlank { extracted.composer.orEmpty() },
+                            albumArtist = existing.albumArtist.ifBlank { extracted.albumArtist.orEmpty() },
+                            grouping = existing.grouping.ifBlank { extracted.grouping.orEmpty() },
+                            trackNumberTag = existing.trackNumberTag ?: extracted.trackNumberTag,
+                            discNumberTag = existing.discNumberTag ?: extracted.discNumberTag,
+                            metadataSource = extracted.metadataSource?.takeIf { it.isNotBlank() } ?: existing.metadataSource,
+                            filenameSource = extracted.filenameSource?.takeIf { it.isNotBlank() } ?: fileName
                         )
                         tracksToUpdate.add(refreshed)
                         tracksToInspect.add(refreshed)
@@ -229,7 +236,14 @@ class LocalLibraryScanner(
                             genre = extracted.genre.orEmpty(),
                             modeValidated = extracted.modeValidated,
                             artworkLocalPath = extracted.artworkLocalPath,
-                            syncedLyricsLrc = extracted.sidecarLrc
+                            syncedLyricsLrc = extracted.sidecarLrc,
+                            composer = extracted.composer.orEmpty(),
+                            albumArtist = extracted.albumArtist.orEmpty(),
+                            grouping = extracted.grouping.orEmpty(),
+                            trackNumberTag = extracted.trackNumberTag,
+                            discNumberTag = extracted.discNumberTag,
+                            metadataSource = extracted.metadataSource.orEmpty(),
+                            filenameSource = extracted.filenameSource ?: fileName
                         )
                         tracksToInsert.add(newTrack)
                         added++
@@ -347,7 +361,14 @@ class LocalLibraryScanner(
                             year = extracted.year,
                             modeValidated = extracted.modeValidated,
                             artworkLocalPath = extracted.artworkLocalPath,
-                            syncedLyricsLrc = extracted.sidecarLrc
+                            syncedLyricsLrc = extracted.sidecarLrc,
+                            composer = extracted.composer.orEmpty(),
+                            albumArtist = extracted.albumArtist.orEmpty(),
+                            grouping = extracted.grouping.orEmpty(),
+                            trackNumberTag = extracted.trackNumberTag,
+                            discNumberTag = extracted.discNumberTag,
+                            metadataSource = extracted.metadataSource.orEmpty(),
+                            filenameSource = extracted.filenameSource ?: name
                         )
                     )
                 }

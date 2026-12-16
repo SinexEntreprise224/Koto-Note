@@ -17,4 +17,12 @@
     <string name="permission_audio_desc">KotoNote analyse uniquement vos fichiers audio locaux pour une lecture hors ligne. Aucun fichier n\'est copié ou téléversé.</string>
     <string name="action_grant_permission">Autoriser l\'accès audio</string>
     <string name="action_scan_now">Analyser maintenant</string>
+    <string name="playback_seek_back_10s">Reculer de 10 secondes</string>
+    <string name="playback_seek_forward_10s">Avancer de 10 secondes</string>
+    <string name="playback_10s_short">10 secondes</string>
+    <string name="playback_shuffle_on">Lecture aléatoire activée</string>
+    <string name="playback_shuffle_off">Lecture dans l\'ordre</string>
+    <string name="playback_repeat_off">Lecture continue</string>
+    <string name="playback_repeat_all">Répéter tout</string>
+    <string name="playback_repeat_one">Répéter une chanson</string>
 </resources>

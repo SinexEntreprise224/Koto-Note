@@ -16,6 +16,7 @@ import com.example.data.lyrics.SyncedLyricsCodec
 import com.example.data.preferences.AppPreferencesDataStore
 import com.example.data.preferences.PersistedUiState
 import com.example.data.preferences.SleepScheduleDataStore
+import com.example.data.recognition.AnimeArtistExclusionTracker
 import com.example.domain.model.AnimeThemeType
 import com.example.domain.model.CatalogOwnerType
 import com.example.domain.model.ConfidenceStatus
@@ -226,6 +227,18 @@ class KotoNoteBackupImporter(
                         } else null,
                         ostWorkTitle = optNullableString(obj, "ostWorkTitle"),
                         ostWorkType = optNullableString(obj, "ostWorkType"),
+                        versionTag = optNullableString(obj, "versionTag") ?: match.versionTag,
+                        featuredArtists = optNullableString(obj, "featuredArtists") ?: match.featuredArtists,
+                        composer = optNullableString(obj, "composer") ?: match.composer,
+                        albumArtist = optNullableString(obj, "albumArtist") ?: match.albumArtist,
+                        grouping = optNullableString(obj, "grouping") ?: match.grouping,
+                        trackNumberTag = if (obj.has("trackNumberTag") && !obj.isNull("trackNumberTag")) obj.optInt("trackNumberTag") else match.trackNumberTag,
+                        discNumberTag = if (obj.has("discNumberTag") && !obj.isNull("discNumberTag")) obj.optInt("discNumberTag") else match.discNumberTag,
+                        metadataSource = optNullableString(obj, "metadataSource") ?: match.metadataSource,
+                        filenameSource = optNullableString(obj, "filenameSource") ?: match.filenameSource,
+                        manualOverrideFields = optNullableString(obj, "manualOverrideFields") ?: match.manualOverrideFields,
+                        rejectedSourcesJson = optNullableString(obj, "rejectedSourcesJson") ?: match.rejectedSourcesJson,
+                        resolvedFieldSourcesJson = optNullableString(obj, "resolvedFieldSourcesJson") ?: match.resolvedFieldSourcesJson,
                         artworkLocalPath = restoredArtLocal ?: match.artworkLocalPath,
                         artworkRemoteUrl = optNullableString(obj, "artworkRemoteUrl") ?: match.artworkRemoteUrl,
                         syncedLyricsLrc = restoredSynced,
@@ -280,6 +293,18 @@ class KotoNoteBackupImporter(
                         } else null,
                         ostWorkTitle = optNullableString(obj, "ostWorkTitle"),
                         ostWorkType = optNullableString(obj, "ostWorkType"),
+                        versionTag = optNullableString(obj, "versionTag"),
+                        featuredArtists = optNullableString(obj, "featuredArtists").orEmpty(),
+                        composer = optNullableString(obj, "composer").orEmpty(),
+                        albumArtist = optNullableString(obj, "albumArtist").orEmpty(),
+                        grouping = optNullableString(obj, "grouping").orEmpty(),
+                        trackNumberTag = if (obj.has("trackNumberTag") && !obj.isNull("trackNumberTag")) obj.optInt("trackNumberTag") else null,
+                        discNumberTag = if (obj.has("discNumberTag") && !obj.isNull("discNumberTag")) obj.optInt("discNumberTag") else null,
+                        metadataSource = optNullableString(obj, "metadataSource").orEmpty(),
+                        filenameSource = optNullableString(obj, "filenameSource").orEmpty(),
+                        manualOverrideFields = optNullableString(obj, "manualOverrideFields").orEmpty(),
+                        rejectedSourcesJson = optNullableString(obj, "rejectedSourcesJson").orEmpty(),
+                        resolvedFieldSourcesJson = optNullableString(obj, "resolvedFieldSourcesJson").orEmpty(),
                         artworkLocalPath = restoredArtLocal,
                         artworkRemoteUrl = optNullableString(obj, "artworkRemoteUrl"),
                         syncedLyricsLrc = restoredSynced,
@@ -333,14 +358,36 @@ class KotoNoteBackupImporter(
                 restoredWorkProfiles++
             }
 
-            // 3. Restore Artist profiles
+            // 3. Restore Artist profiles (blocking any entry that matches a registered anime/work)
+            val exclusionCorpus = AnimeArtistExclusionTracker.buildCorpus(
+                workProfiles = dao.getAnimeProfilesOnce(),
+                tracks = dao.getAllActiveTracksOnce()
+            )
+            dao.getAllActiveTracksOnce().forEach { track ->
+                val cleaned = AnimeArtistExclusionTracker.sanitizeTrackIfArtistIsWork(track, exclusionCorpus)
+                if (cleaned != null && cleaned != track) {
+                    dao.updateTrack(cleaned)
+                }
+            }
             val existingArtists = dao.getArtistProfilesOnce().associateBy { it.normalizedKey }
+            existingArtists.values.forEach { artist ->
+                if (AnimeArtistExclusionTracker.isBlockedAnimeAsArtist(artist.displayName, exclusionCorpus) ||
+                    AnimeArtistExclusionTracker.isBlockedAnimeAsArtist(artist.normalizedKey, exclusionCorpus)
+                ) {
+                    dao.deleteArtistProfile(artist.id)
+                }
+            }
             val artistArr = root.optJSONArray("artistProfiles") ?: JSONArray()
             for (i in 0 until artistArr.length()) {
                 val obj = artistArr.optJSONObject(i) ?: continue
                 val key = obj.optString("normalizedKey").trim().lowercase()
                 val displayName = obj.optString("displayName").trim()
                 if (key.isBlank() || displayName.isBlank()) continue
+                if (AnimeArtistExclusionTracker.isBlockedAnimeAsArtist(displayName, exclusionCorpus) ||
+                    AnimeArtistExclusionTracker.isBlockedAnimeAsArtist(key, exclusionCorpus)
+                ) {
+                    continue
+                }
                 val existing = existingArtists[key]
                 dao.upsertArtistProfile(
                     ArtistProfileEntity(
@@ -487,6 +534,12 @@ class KotoNoteBackupImporter(
                     val ownerDisplayName = obj.optString("ownerDisplayName").trim()
                     val title = obj.optString("title").trim()
                     if (ownerKey.isBlank() || ownerDisplayName.isBlank() || title.isBlank()) continue
+                    if (ownerType == CatalogOwnerType.ARTIST &&
+                        (AnimeArtistExclusionTracker.isBlockedAnimeAsArtist(ownerDisplayName, exclusionCorpus) ||
+                            AnimeArtistExclusionTracker.isBlockedAnimeAsArtist(ownerKey, exclusionCorpus))
+                    ) {
+                        continue
+                    }
                     val normTitle = obj.optString("normalizedTitle").trim().ifBlank { NameSimilarity.normalize(title) }
                     val themeType = optNullableString(obj, "themeType")
                         ?.let { runCatching { AnimeThemeType.valueOf(it) }.getOrNull() }

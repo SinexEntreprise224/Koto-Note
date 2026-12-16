@@ -220,6 +220,8 @@ fun PlaylistsSheetContent(
     onOpenWork: ((String, WorkCategory?) -> Unit)? = null,
     savedScrollPositions: Map<String, ScrollPositionState> = emptyMap(),
     onSaveScroll: (String, Int, Int) -> Unit = { _, _, _ -> },
+    personalPlaylistTrackCounts: Map<Long, Int> = emptyMap(),
+    onPlayAllPersonalPlaylists: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     // 0 = Animes, 1 = Artistes, 2 = Séries, 3 = Films, 4 = Personnelles
@@ -314,16 +316,6 @@ fun PlaylistsSheetContent(
     var addTrackToArtistTarget by remember { mutableStateOf<ArtistPlaylistGroup?>(null) }
     var catalogAssociationTarget by remember { mutableStateOf<CatalogTrackEntity?>(null) }
 
-    val personalTracksById = remember { mutableStateMapOf<Long, List<TrackEntity>>() }
-    personalPlaylists.forEach { pl ->
-        androidx.compose.runtime.key(pl.id) {
-            val plTracks by observePersonalTracks(pl.id).collectAsStateWithLifecycle(initialValue = emptyList())
-            LaunchedEffect(pl.id, plTracks) {
-                personalTracksById[pl.id] = plTracks
-            }
-        }
-    }
-
     val activeCategory: WorkCategory? = when (selectedTab) {
         0 -> WorkCategory.ANIME
         2 -> WorkCategory.SERIES
@@ -399,14 +391,16 @@ fun PlaylistsSheetContent(
         personalPlaylists,
         personalSearchQuery,
         personalSortOption,
-        identificationFilter,
-        personalTracksById.toMap()
+        identificationFilter
     ) {
         val q = personalSearchQuery.trim().lowercase()
         val filtered = personalPlaylists.filter { pl ->
-            val plTracks = personalTracksById[pl.id].orEmpty()
             val matchesQ = q.isEmpty() || pl.name.lowercase().contains(q)
-            val matchesId = matchesProfileIdentificationFilter(pl.computeCompleteness(), plTracks, identificationFilter)
+            val matchesId = if (identificationFilter == IdentificationFilter.ALL) {
+                true
+            } else {
+                matchesProfileIdentificationFilter(pl.computeCompleteness(), emptyList(), identificationFilter)
+            }
             matchesQ && matchesId
         }
         when (personalSortOption) {
@@ -740,7 +734,11 @@ fun PlaylistsSheetContent(
                             verticalArrangement = Arrangement.spacedBy(14.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
-                            items(filteredSortedWorkGroups, key = { "${it.workCategory.name}_${it.animeTitle.trim().lowercase()}" }) { group ->
+                            items(
+                                items = filteredSortedWorkGroups,
+                                key = { "${it.workCategory.name}_${it.animeTitle.trim().lowercase()}" },
+                                contentType = { "work_card" }
+                            ) { group ->
                                 val key = "work:${group.animeTitle.trim().lowercase()}"
                                 val isSearching = key in searchingProfileKeys
                                 val isSelected = group.animeTitle in selectedWorkNamesForDelete
@@ -841,6 +839,7 @@ fun PlaylistsSheetContent(
                                             val breakdown = listOfNotNull(
                                                 group.openings.size.takeIf { it > 0 }?.let { "$it OP" },
                                                 group.endings.size.takeIf { it > 0 }?.let { "$it ED" },
+                                                group.insertSongs.size.takeIf { it > 0 }?.let { "$it Insert" },
                                                 group.osts.size.takeIf { it > 0 }?.let { "$it OST" }
                                             ).joinToString(" • ")
                                             if (breakdown.isNotEmpty()) "${group.totalCount} son(s) ($breakdown)" else "0 son"
@@ -1035,7 +1034,8 @@ fun PlaylistsSheetContent(
                         ) {
                             items(
                                 count = filteredSortedArtistGroups.size,
-                                key = { idx -> filteredSortedArtistGroups[idx].artistName.trim().lowercase() }
+                                key = { idx -> filteredSortedArtistGroups[idx].artistName.trim().lowercase() },
+                                contentType = { "artist_card" }
                             ) { idx ->
                                 val group = filteredSortedArtistGroups[idx]
                                 val key = "artist:${group.artistName.trim().lowercase()}"
@@ -1131,7 +1131,7 @@ fun PlaylistsSheetContent(
             else -> {
                 // PERSONAL PLAYLISTS (Full Parity)
                 if (activePersonalPlaylist != null) {
-                    val activeTracks = personalTracksById[activePersonalPlaylist.id].orEmpty()
+                    val activeTracks by observePersonalTracks(activePersonalPlaylist.id).collectAsStateWithLifecycle(initialValue = emptyList())
                     PersonalPlaylistDetailView(
                         playlist = activePersonalPlaylist,
                         tracks = activeTracks,
@@ -1188,10 +1188,8 @@ fun PlaylistsSheetContent(
                         onSaveScroll = onSaveScroll
                     )
                 } else {
-                    val allPersonalTracks = remember(filteredSortedPersonalPlaylists, personalTracksById.toMap()) {
-                        filteredSortedPersonalPlaylists
-                            .flatMap { personalTracksById[it.id].orEmpty() }
-                            .distinctBy { it.id }
+                    val hasAnyPersonalTracks = remember(filteredSortedPersonalPlaylists, personalPlaylistTrackCounts) {
+                        filteredSortedPersonalPlaylists.any { (personalPlaylistTrackCounts[it.id] ?: 0) > 0 }
                     }
 
                     InlinePlaylistSearchBar(
@@ -1237,9 +1235,9 @@ fun PlaylistsSheetContent(
                                 testTag = "personal_sort_btn"
                             )
                             Spacer(Modifier.weight(1f))
-                            if (allPersonalTracks.isNotEmpty()) {
+                            if (hasAnyPersonalTracks && onPlayAllPersonalPlaylists != null) {
                                 TextButton(
-                                    onClick = { onPlayTracks(allPersonalTracks, 0) },
+                                    onClick = onPlayAllPersonalPlaylists,
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                     modifier = Modifier.testTag("play_all_personal_btn")
                                 ) {
@@ -1313,8 +1311,12 @@ fun PlaylistsSheetContent(
                                     )
                                 }
                             }
-                            items(filteredSortedPersonalPlaylists, key = { it.id }) { pl ->
-                                val plTracks = personalTracksById[pl.id].orEmpty()
+                            items(
+                                items = filteredSortedPersonalPlaylists,
+                                key = { it.id },
+                                contentType = { "personal_card" }
+                            ) { pl ->
+                                val plTrackCount = personalPlaylistTrackCounts[pl.id] ?: 0
                                 val comp = remember(pl) { pl.computeCompleteness() }
                                 val isSelected = pl.id in selectedPersonalIdsForDelete
 
@@ -1409,7 +1411,7 @@ fun PlaylistsSheetContent(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            text = "${plTracks.size} morceau(x)",
+                                            text = "$plTrackCount morceau(x)",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1,
@@ -1543,8 +1545,9 @@ fun PlaylistsSheetContent(
     }
 
     addTrackToPersonalTarget?.let { pl ->
-        val alreadyIds = remember(pl.id, personalTracksById.toMap()) {
-            personalTracksById[pl.id].orEmpty().map { it.id }.toSet()
+        val plTracks by observePersonalTracks(pl.id).collectAsStateWithLifecycle(initialValue = emptyList())
+        val alreadyIds = remember(plTracks) {
+            plTracks.map { it.id }.toSet()
         }
         AddTracksToPersonalPlaylistDialog(
             playlistName = pl.name,
@@ -1823,6 +1826,12 @@ private fun WorkDetailView(
                 (q.isEmpty() || t.title.lowercase().contains(q) || t.artist.lowercase().contains(q) || t.fileName.lowercase().contains(q))
         }
     }
+    val filteredInsertSongs = remember(group.insertSongs, q, identificationFilter) {
+        group.insertSongs.filter { t ->
+            t.matchesIdentificationFilter(identificationFilter) &&
+                (q.isEmpty() || t.title.lowercase().contains(q) || t.artist.lowercase().contains(q) || t.fileName.lowercase().contains(q))
+        }
+    }
     val filteredOsts = remember(group.osts, q, identificationFilter) {
         group.osts.filter { t ->
             t.matchesIdentificationFilter(identificationFilter) &&
@@ -2084,6 +2093,29 @@ private fun WorkDetailView(
                         track = track,
                         allowRoleEdit = true,
                         onPlay = { onPlaySection(filteredEndings, idx) },
+                        onOpenArtist = onOpenArtist,
+                        onEditRole = { onEditTrackRole(track) },
+                        onEditInfo = { onEditTrackInfo(track) },
+                        onRemove = { onRemoveTrack(track) }
+                    )
+                }
+            }
+
+            if (isAnime && filteredInsertSongs.isNotEmpty()) {
+                item {
+                    Text(
+                        text = "Insert Songs (${filteredInsertSongs.size})",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = ConfidenceMint
+                    )
+                }
+                items(filteredInsertSongs.size, key = { idx -> "ins_${filteredInsertSongs[idx].id}" }) { idx ->
+                    val track = filteredInsertSongs[idx]
+                    WorkTrackRowWithActions(
+                        prefix = "Insert",
+                        track = track,
+                        allowRoleEdit = true,
+                        onPlay = { onPlaySection(filteredInsertSongs, idx) },
                         onOpenArtist = onOpenArtist,
                         onEditRole = { onEditTrackRole(track) },
                         onEditInfo = { onEditTrackInfo(track) },
@@ -2549,6 +2581,7 @@ private fun CatalogTrackRow(
     val roleBadge = when (item.themeType) {
         AnimeThemeType.OPENING -> item.themeNumber?.let { "OP$it" } ?: "OP"
         AnimeThemeType.ENDING -> item.themeNumber?.let { "ED$it" } ?: "ED"
+        AnimeThemeType.INSERT_SONG -> "Insert"
         AnimeThemeType.OST -> "OST"
         null -> if (showThemeBadge) "OST" else null
     }
@@ -2576,6 +2609,7 @@ private fun CatalogTrackRow(
                     color = when (item.themeType) {
                         AnimeThemeType.OPENING -> StudioCyan.copy(alpha = 0.18f)
                         AnimeThemeType.ENDING -> VinylAmber.copy(alpha = 0.18f)
+                        AnimeThemeType.INSERT_SONG -> ConfidenceMint.copy(alpha = 0.18f)
                         else -> OstCoral.copy(alpha = 0.18f)
                     },
                     shape = RoundedCornerShape(8.dp)
@@ -2587,6 +2621,7 @@ private fun CatalogTrackRow(
                         color = when (item.themeType) {
                             AnimeThemeType.OPENING -> StudioCyan
                             AnimeThemeType.ENDING -> VinylAmber
+                            AnimeThemeType.INSERT_SONG -> ConfidenceMint
                             else -> OstCoral
                         },
                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp)

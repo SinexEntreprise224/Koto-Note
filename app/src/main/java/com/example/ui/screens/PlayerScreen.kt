@@ -31,11 +31,13 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.RepeatOne
+import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
@@ -74,14 +76,17 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
 import com.example.data.local.TrackEntity
 import com.example.data.local.computeCompleteness
 import com.example.data.lyrics.SyncedLyricsCodec
+import com.example.domain.model.LrcLine
 import com.example.domain.model.LyricsAppearanceConfig
 import com.example.domain.model.LyricsFormat
 import com.example.domain.model.RecognitionMode
 import com.example.domain.model.WorkCategory
+import com.example.player.PlaybackProgressState
 import com.example.player.PlaybackUiState
 import com.example.ui.components.LyricsAppearanceEditor
 import com.example.ui.components.ModeBadge
@@ -93,11 +98,13 @@ import com.example.ui.theme.JetBrainsMonoFamily
 import com.example.ui.theme.OstCoral
 import com.example.ui.theme.VinylAmber
 import com.example.ui.theme.WarningGold
+import kotlinx.coroutines.flow.StateFlow
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PlayerScreen(
     playback: PlaybackUiState,
+    progressFlow: StateFlow<PlaybackProgressState>? = null,
     isFavorite: Boolean = false,
     selectedTab: Int? = null,
     onSelectTab: (Int) -> Unit = {},
@@ -107,6 +114,8 @@ fun PlayerScreen(
     onBack: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onSeekTo: (Long) -> Unit,
+    onSeekBack10s: () -> Unit = {},
+    onSeekForward10s: () -> Unit = {},
     onSkipNext: () -> Unit,
     onSkipPrevious: () -> Unit,
     onToggleShuffle: () -> Unit,
@@ -142,7 +151,7 @@ fun PlayerScreen(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .padding(horizontal = 8.dp, vertical = 8.dp)
     ) {
         // Top Header
         Row(
@@ -339,165 +348,28 @@ fun PlayerScreen(
             }
 
             else -> {
-                // Synchronized Karaoke Lyrics View (Timecoded only)
-                val listState = rememberLazyListState()
                 val lines = remember(playback.parsedLrcLines, track.syncedLyricsLrc) {
                     playback.parsedLrcLines.ifEmpty {
                         SyncedLyricsCodec.parseSynced(track.syncedLyricsLrc)
                     }
                 }
-                val activeIdx = playback.activeLyricIndex
-
-                LaunchedEffect(activeIdx) {
-                    if (activeIdx >= 0 && lines.isNotEmpty()) {
-                        listState.animateScrollToItem((activeIdx - 2).coerceAtLeast(0))
-                    }
-                }
-
-                Column(
+                PlayerKaraokeLyricsPane(
+                    track = track,
+                    lines = lines,
+                    progressFlow = progressFlow,
+                    fallbackPositionMs = playback.positionMs,
+                    fallbackActiveIndex = playback.activeLyricIndex,
+                    lyricsAppearance = lyricsAppearance,
+                    showExportFormatMenu = showExportFormatMenu,
+                    onToggleExportFormatMenu = { showExportFormatMenu = it },
+                    onOpenLyricsStyle = { showLyricsStyleSheet = true },
+                    onImportSyncedLyrics = { onImportSyncedLyrics(track) },
+                    onExportLyrics = { format -> onExportLyrics(track, format) },
+                    onSeekTo = onSeekTo,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        OutlinedButton(
-                            onClick = { showLyricsStyleSheet = true },
-                            shape = RoundedCornerShape(999.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            modifier = Modifier.testTag("player_lyrics_style_btn")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Tune,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text("Style", style = MaterialTheme.typography.labelLarge)
-                        }
-                        OutlinedButton(
-                            onClick = { onImportSyncedLyrics(track) },
-                            shape = RoundedCornerShape(999.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            modifier = Modifier.testTag("player_import_lyrics_btn")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.UploadFile,
-                                contentDescription = null,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text("Importer", style = MaterialTheme.typography.labelLarge)
-                        }
-                        if (lines.isNotEmpty()) {
-                            Box {
-                                OutlinedButton(
-                                    onClick = { showExportFormatMenu = true },
-                                    shape = RoundedCornerShape(999.dp),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                    modifier = Modifier.testTag("player_export_lrc_btn")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Download,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Exporter", style = MaterialTheme.typography.labelLarge)
-                                }
-                                DropdownMenu(
-                                    expanded = showExportFormatMenu,
-                                    onDismissRequest = { showExportFormatMenu = false }
-                                ) {
-                                    LyricsFormat.entries.forEach { format ->
-                                        DropdownMenuItem(
-                                            text = { Text(format.labelFr) },
-                                            onClick = {
-                                                showExportFormatMenu = false
-                                                onExportLyrics(track, format)
-                                            },
-                                            modifier = Modifier.testTag("export_format_${format.extension}")
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                    ) {
-                        if (lines.isNotEmpty()) {
-                            LazyColumn(
-                                state = listState,
-                                contentPadding = PaddingValues(vertical = 28.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .testTag("synced_lyrics_list")
-                            ) {
-                                itemsIndexed(lines) { index, line ->
-                                    val isActive = index == activeIdx
-                                    val isPast = activeIdx >= 0 && index < activeIdx
-                                    val nextTs = lines.getOrNull(index + 1)?.timestampMs
-                                    SmoothKaraokeLyricLine(
-                                        line = line,
-                                        nextLineTimestampMs = nextTs,
-                                        positionMs = playback.positionMs,
-                                        isActive = isActive,
-                                        isPast = isPast,
-                                        appearance = lyricsAppearance,
-                                        onClick = { onSeekTo(line.timestampMs) }
-                                    )
-                                }
-                            }
-                        } else {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(24.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.Center
-                            ) {
-                                Icon(
-                                    Icons.Rounded.Lyrics,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(44.dp)
-                                )
-                                Spacer(Modifier.height(10.dp))
-                                Text(
-                                    "Aucune parole synchronisée",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    textAlign = TextAlign.Center
-                                )
-                                Spacer(Modifier.height(4.dp))
-                                Text(
-                                    "Seules les paroles horodatées sont affichées pour le karaoké (.lrc, .srt, .vtt, .ttml, .csv, .txt).",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    textAlign = TextAlign.Center
-                                )
-                                Spacer(Modifier.height(14.dp))
-                                OutlinedButton(
-                                    onClick = { onImportSyncedLyrics(track) },
-                                    modifier = Modifier.testTag("player_empty_import_lyrics_btn")
-                                ) {
-                                    Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(8.dp))
-                                    Text("Importer un fichier synchronisé")
-                                }
-                            }
-                        }
-                    }
-                }
+                )
             }
         }
 
@@ -595,53 +467,53 @@ fun PlayerScreen(
                 }
             }
 
-            val dur = playback.durationMs.coerceAtLeast(1L)
-            Slider(
-                value = playback.positionMs.coerceIn(0L, dur).toFloat(),
-                onValueChange = { onSeekTo(it.toLong()) },
-                valueRange = 0f..dur.toFloat(),
-                modifier = Modifier.testTag("player_seek_slider")
+            PlayerSeekSection(
+                progressFlow = progressFlow,
+                fallbackPositionMs = playback.positionMs,
+                fallbackDurationMs = playback.durationMs,
+                onSeekTo = onSeekTo
             )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    formatDurationMs(playback.positionMs),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    formatDurationMs(playback.durationMs),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
 
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(8.dp))
 
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(bottom = 12.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(onClick = onToggleShuffle, modifier = Modifier.testTag("player_shuffle_btn")) {
                     Icon(
                         Icons.Rounded.Shuffle,
-                        contentDescription = "Aléatoire",
+                        contentDescription = if (playback.shuffleEnabled) "Lecture aléatoire activée" else "Lecture dans l'ordre",
                         tint = if (playback.shuffleEnabled) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.onSurfaceVariant
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
                 IconButton(onClick = onSkipPrevious, modifier = Modifier.testTag("player_prev_btn")) {
-                    Icon(Icons.Rounded.SkipPrevious, contentDescription = "Précédent", modifier = Modifier.size(34.dp))
+                    Icon(
+                        Icons.Rounded.SkipPrevious,
+                        contentDescription = "Précédent",
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
+                IconButton(
+                    onClick = onSeekBack10s,
+                    modifier = Modifier.testTag("player_seek_back_10s_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Replay10,
+                        contentDescription = "Reculer de 10 secondes",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(24.dp)
+                    )
                 }
                 IconButton(
                     onClick = onTogglePlayPause,
                     modifier = Modifier
-                        .size(64.dp)
+                        .size(52.dp)
                         .clip(CircleShape)
                         .background(MaterialTheme.colorScheme.primary)
                         .testTag("player_play_pause_btn")
@@ -650,18 +522,39 @@ fun PlayerScreen(
                         imageVector = if (playback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                         contentDescription = if (playback.isPlaying) "Pause" else "Lecture",
                         tint = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier.size(30.dp)
+                    )
+                }
+                IconButton(
+                    onClick = onSeekForward10s,
+                    modifier = Modifier.testTag("player_seek_forward_10s_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Forward10,
+                        contentDescription = "Avancer de 10 secondes",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(24.dp)
                     )
                 }
                 IconButton(onClick = onSkipNext, modifier = Modifier.testTag("player_next_btn")) {
-                    Icon(Icons.Rounded.SkipNext, contentDescription = "Suivant", modifier = Modifier.size(34.dp))
+                    Icon(
+                        Icons.Rounded.SkipNext,
+                        contentDescription = "Suivant",
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
+                val repeatDesc = when (playback.repeatMode) {
+                    Player.REPEAT_MODE_ONE -> "Répéter une chanson"
+                    Player.REPEAT_MODE_ALL -> "Répéter tout"
+                    else -> "Lecture continue"
                 }
                 IconButton(onClick = onCycleRepeat, modifier = Modifier.testTag("player_repeat_btn")) {
                     Icon(
                         imageVector = if (playback.repeatMode == Player.REPEAT_MODE_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
-                        contentDescription = "Répétition",
+                        contentDescription = repeatDesc,
                         tint = if (playback.repeatMode != Player.REPEAT_MODE_OFF) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.onSurfaceVariant
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
@@ -842,6 +735,228 @@ fun PlayerScreen(
                 TextButton(onClick = { showSpeedDialog = false }) { Text("Fermer") }
             }
         )
+    }
+}
+
+@Composable
+private fun PlayerSeekSection(
+    progressFlow: StateFlow<PlaybackProgressState>?,
+    fallbackPositionMs: Long,
+    fallbackDurationMs: Long,
+    onSeekTo: (Long) -> Unit
+) {
+    val progressState = if (progressFlow != null) {
+        progressFlow.collectAsStateWithLifecycle().value
+    } else {
+        PlaybackProgressState(
+            positionMs = fallbackPositionMs,
+            durationMs = fallbackDurationMs
+        )
+    }
+    val pos = progressState.positionMs
+    val rawDur = progressState.durationMs.takeIf { it > 0L } ?: fallbackDurationMs
+    val dur = rawDur.coerceAtLeast(1L)
+
+    Slider(
+        value = pos.coerceIn(0L, dur).toFloat(),
+        onValueChange = { onSeekTo(it.toLong()) },
+        valueRange = 0f..dur.toFloat(),
+        modifier = Modifier.testTag("player_seek_slider")
+    )
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            formatDurationMs(pos),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            formatDurationMs(rawDur),
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+    }
+}
+
+@Composable
+private fun PlayerKaraokeLyricsPane(
+    track: TrackEntity,
+    lines: List<LrcLine>,
+    progressFlow: StateFlow<PlaybackProgressState>?,
+    fallbackPositionMs: Long,
+    fallbackActiveIndex: Int,
+    lyricsAppearance: LyricsAppearanceConfig,
+    showExportFormatMenu: Boolean,
+    onToggleExportFormatMenu: (Boolean) -> Unit,
+    onOpenLyricsStyle: () -> Unit,
+    onImportSyncedLyrics: () -> Unit,
+    onExportLyrics: (LyricsFormat) -> Unit,
+    onSeekTo: (Long) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val progressState = if (progressFlow != null) {
+        progressFlow.collectAsStateWithLifecycle().value
+    } else {
+        PlaybackProgressState(
+            positionMs = fallbackPositionMs,
+            activeLyricIndex = fallbackActiveIndex
+        )
+    }
+    val activeIdx = progressState.activeLyricIndex
+    val currentPosMs = progressState.positionMs
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(activeIdx) {
+        if (activeIdx >= 0 && lines.isNotEmpty()) {
+            listState.animateScrollToItem((activeIdx - 2).coerceAtLeast(0))
+        }
+    }
+
+    Column(modifier = modifier) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedButton(
+                onClick = onOpenLyricsStyle,
+                shape = RoundedCornerShape(999.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier.testTag("player_lyrics_style_btn")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Tune,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text("Style", style = MaterialTheme.typography.labelLarge)
+            }
+            OutlinedButton(
+                onClick = onImportSyncedLyrics,
+                shape = RoundedCornerShape(999.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier.testTag("player_import_lyrics_btn")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.UploadFile,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text("Importer", style = MaterialTheme.typography.labelLarge)
+            }
+            if (lines.isNotEmpty()) {
+                Box {
+                    OutlinedButton(
+                        onClick = { onToggleExportFormatMenu(true) },
+                        shape = RoundedCornerShape(999.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.testTag("player_export_lrc_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Download,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Exporter", style = MaterialTheme.typography.labelLarge)
+                    }
+                    DropdownMenu(
+                        expanded = showExportFormatMenu,
+                        onDismissRequest = { onToggleExportFormatMenu(false) }
+                    ) {
+                        LyricsFormat.entries.forEach { format ->
+                            DropdownMenuItem(
+                                text = { Text(format.labelFr) },
+                                onClick = {
+                                    onToggleExportFormatMenu(false)
+                                    onExportLyrics(format)
+                                },
+                                modifier = Modifier.testTag("export_format_${format.extension}")
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
+            if (lines.isNotEmpty()) {
+                LazyColumn(
+                    state = listState,
+                    contentPadding = PaddingValues(vertical = 28.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("synced_lyrics_list")
+                ) {
+                    itemsIndexed(
+                        items = lines,
+                        key = { idx, line -> "${idx}_${line.timestampMs}" },
+                        contentType = { _, _ -> "lyric_line" }
+                    ) { index, line ->
+                        val isActive = index == activeIdx
+                        val isPast = activeIdx >= 0 && index < activeIdx
+                        val nextTs = lines.getOrNull(index + 1)?.timestampMs
+                        SmoothKaraokeLyricLine(
+                            line = line,
+                            nextLineTimestampMs = nextTs,
+                            positionMs = if (isActive) currentPosMs else 0L,
+                            isActive = isActive,
+                            isPast = isPast,
+                            appearance = lyricsAppearance,
+                            onClick = { onSeekTo(line.timestampMs) }
+                        )
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        Icons.Rounded.Lyrics,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(44.dp)
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "Aucune parole synchronisée",
+                        style = MaterialTheme.typography.titleMedium,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        "Seules les paroles horodatées sont affichées pour le karaoké (.lrc, .srt, .vtt, .ttml, .csv, .txt).",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                    Spacer(Modifier.height(14.dp))
+                    OutlinedButton(
+                        onClick = onImportSyncedLyrics,
+                        modifier = Modifier.testTag("player_empty_import_lyrics_btn")
+                    ) {
+                        Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Importer un fichier synchronisé")
+                    }
+                }
+            }
+        }
     }
 }
 

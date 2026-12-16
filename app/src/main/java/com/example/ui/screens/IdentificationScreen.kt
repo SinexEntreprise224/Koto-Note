@@ -76,6 +76,8 @@ import androidx.compose.ui.unit.dp
 import com.example.data.local.TrackEntity
 import com.example.data.local.computeCompleteness
 import com.example.data.lyrics.SyncedLyricsCodec
+import com.example.data.recognition.SourceFieldCategory
+import com.example.data.recognition.SourceRotationCodec
 import com.example.domain.model.AnimeThemeType
 import com.example.domain.model.ConfidenceStatus
 import com.example.domain.model.IdentificationField
@@ -490,12 +492,12 @@ fun IdentificationScreen(
             isPlaying = isTargetPlaying,
             onTogglePlay = { onTogglePlayPreview(target) },
             onCopyLocalImage = onCopyLocalImage,
-            onSearchWithMode = { mode ->
-                onReIdentify(target, mode)
+            onSearchWithMode = { updatedDraft, mode ->
+                onReIdentify(updatedDraft, mode)
                 editingTrack = null
             },
-            onReIdentifyField = { field ->
-                onReIdentifyField(target, field)
+            onReIdentifyField = { updatedDraft, field ->
+                onReIdentifyField(updatedDraft, field)
                 editingTrack = null
             },
             onSave = { updated, writeToFile, resetAssociated ->
@@ -517,8 +519,8 @@ private fun TrackEditDialog(
     isPlaying: Boolean,
     onTogglePlay: () -> Unit,
     onCopyLocalImage: suspend (Uri, String) -> String?,
-    onSearchWithMode: (RecognitionMode?) -> Unit,
-    onReIdentifyField: (IdentificationField) -> Unit,
+    onSearchWithMode: (TrackEntity, RecognitionMode?) -> Unit,
+    onReIdentifyField: (TrackEntity, IdentificationField) -> Unit,
     onSave: (TrackEntity, Boolean, Boolean) -> Unit,
     onImportSyncedLyrics: () -> Unit,
     onExportLyrics: (TrackEntity, LyricsFormat) -> Unit,
@@ -534,8 +536,10 @@ private fun TrackEditDialog(
     var animeNumStr by remember { mutableStateOf(track.animeThemeNumber?.toString().orEmpty()) }
     var ostWork by remember { mutableStateOf(track.ostWorkTitle.orEmpty()) }
     var ostType by remember { mutableStateOf(track.ostWorkType ?: "Série / Film") }
+    var versionTag by remember { mutableStateOf(track.versionTag.orEmpty()) }
     var localArtPath by remember { mutableStateOf(track.artworkLocalPath) }
     var removeArtwork by remember { mutableStateOf(false) }
+    var removeLyrics by remember { mutableStateOf(false) }
     var writeToFile by remember { mutableStateOf(true) }
     var showRenameResetChoice by remember { mutableStateOf(false) }
     var showExportMenu by remember { mutableStateOf(false) }
@@ -576,18 +580,32 @@ private fun TrackEditDialog(
         album = "",
         year = null,
         plainLyrics = null,
+        syncedLyricsLrc = if (removeLyrics) null else track.syncedLyricsLrc,
+        lyricsSource = if (removeLyrics) null else track.lyricsSource,
+        versionTag = versionTag.trim().ifBlank { null },
         artworkLocalPath = if (removeArtwork) null else localArtPath,
         artworkRemoteUrl = if (removeArtwork) null else track.artworkRemoteUrl,
         animeTitle = if (mode == RecognitionMode.ANIME) animeTitle.trim().ifBlank { null } else null,
         animeSeasonOrArc = null,
-        animeThemeType = if (mode == RecognitionMode.ANIME) animeType else null,
-        animeThemeNumber = if (mode == RecognitionMode.ANIME) animeNumStr.trim().toIntOrNull() else null,
+        animeThemeType = if (mode == RecognitionMode.ANIME) animeType else if (mode == RecognitionMode.OST) AnimeThemeType.OST else null,
+        animeThemeNumber = if (mode == RecognitionMode.ANIME && (animeType == AnimeThemeType.OPENING || animeType == AnimeThemeType.ENDING)) {
+            animeNumStr.trim().toIntOrNull()
+        } else null,
         ostWorkTitle = if (mode == RecognitionMode.OST) ostWork.trim().ifBlank { null } else null,
         ostWorkType = if (mode == RecognitionMode.OST) ostType.trim().ifBlank { null } else null
-    )
+    ).let { base ->
+        var rotated = SourceRotationCodec.pruneExpiredRejections(base)
+        if (removeArtwork) {
+            rotated = SourceRotationCodec.withRejectedCurrentSource(rotated, SourceFieldCategory.ARTWORK)
+        }
+        if (removeLyrics) {
+            rotated = SourceRotationCodec.withRejectedCurrentSource(rotated, SourceFieldCategory.LYRICS)
+        }
+        rotated
+    }
     val draftCompleteness = draftTrack.computeCompleteness()
-    val hasSyncedLyrics = SyncedLyricsCodec.hasValidSyncedTimecodes(track.syncedLyricsLrc)
-    val syncedLineCount = remember(track.syncedLyricsLrc) {
+    val hasSyncedLyrics = !removeLyrics && SyncedLyricsCodec.hasValidSyncedTimecodes(track.syncedLyricsLrc)
+    val syncedLineCount = remember(track.syncedLyricsLrc, removeLyrics) {
         if (hasSyncedLyrics) SyncedLyricsCodec.parseSynced(track.syncedLyricsLrc).size else 0
     }
 
@@ -685,7 +703,7 @@ private fun TrackEditDialog(
                 }
 
                 OutlinedButton(
-                    onClick = { onSearchWithMode(null) },
+                    onClick = { onSearchWithMode(draftTrack, null) },
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("dialog_relaunch_auto_btn")
@@ -695,7 +713,7 @@ private fun TrackEditDialog(
                     Text("Relancer toute la recherche")
                 }
                 OutlinedButton(
-                    onClick = { onSearchWithMode(mode) },
+                    onClick = { onSearchWithMode(draftTrack, mode) },
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("dialog_relaunch_mode_btn")
@@ -716,7 +734,7 @@ private fun TrackEditDialog(
                 ) {
                     IdentificationField.entries.forEach { field ->
                         OutlinedButton(
-                            onClick = { onReIdentifyField(field) },
+                            onClick = { onReIdentifyField(draftTrack, field) },
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                             shape = RoundedCornerShape(999.dp),
                             modifier = Modifier.testTag("dialog_relaunch_field_${field.name.lowercase()}")
@@ -802,64 +820,90 @@ private fun TrackEditDialog(
                         modifier = Modifier.padding(10.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text(
-                            text = if (hasSyncedLyrics) {
-                                "Paroles synchronisées : $syncedLineCount ligne(s) horodatée(s)"
-                            } else {
-                                "Aucune parole synchronisée (seuls les formats horodatés sont acceptés)"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (hasSyncedLyrics) ConfidenceMint else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            OutlinedButton(
-                                onClick = onImportSyncedLyrics,
-                                shape = RoundedCornerShape(999.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("identify_import_lyrics_btn")
+                            Text(
+                                text = when {
+                                    hasSyncedLyrics -> "Paroles synchronisées : $syncedLineCount ligne(s) horodatée(s)"
+                                    removeLyrics -> "Paroles retirées — la relance cherchera sur d'autres pistes."
+                                    else -> "Aucune parole synchronisée (seuls les formats horodatés sont acceptés)"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = when {
+                                    hasSyncedLyrics -> ConfidenceMint
+                                    removeLyrics -> WarningGold
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Importer")
-                            }
-                            if (hasSyncedLyrics) {
-                                Box(modifier = Modifier.weight(1f)) {
-                                    OutlinedButton(
-                                        onClick = { showExportMenu = true },
-                                        shape = RoundedCornerShape(999.dp),
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .testTag("identify_export_lrc_btn")
-                                    ) {
-                                        Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(4.dp))
-                                        Text("Exporter")
-                                    }
-                                    DropdownMenu(
-                                        expanded = showExportMenu,
-                                        onDismissRequest = { showExportMenu = false }
-                                    ) {
-                                        LyricsFormat.entries.forEach { format ->
-                                            DropdownMenuItem(
-                                                text = { Text(format.labelFr) },
-                                                onClick = {
-                                                    showExportMenu = false
-                                                    onExportLyrics(draftTrack, format)
-                                                }
-                                            )
+                                OutlinedButton(
+                                    onClick = {
+                                        removeLyrics = false
+                                        onImportSyncedLyrics()
+                                    },
+                                    shape = RoundedCornerShape(999.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("identify_import_lyrics_btn")
+                                ) {
+                                    Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Importer")
+                                }
+                                if (hasSyncedLyrics) {
+                                    Box(modifier = Modifier.weight(1f)) {
+                                        OutlinedButton(
+                                            onClick = { showExportMenu = true },
+                                            shape = RoundedCornerShape(999.dp),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("identify_export_lrc_btn")
+                                        ) {
+                                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Exporter")
+                                        }
+                                        DropdownMenu(
+                                            expanded = showExportMenu,
+                                            onDismissRequest = { showExportMenu = false }
+                                        ) {
+                                            LyricsFormat.entries.forEach { format ->
+                                                DropdownMenuItem(
+                                                    text = { Text(format.labelFr) },
+                                                    onClick = {
+                                                        showExportMenu = false
+                                                        onExportLyrics(draftTrack, format)
+                                                    }
+                                                )
+                                            }
                                         }
                                     }
                                 }
                             }
+                            if (hasSyncedLyrics) {
+                                TextButton(
+                                    onClick = { removeLyrics = true },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                    modifier = Modifier.testTag("track_edit_remove_lyrics_btn")
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Delete,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        text = "Retirer les paroles",
+                                        color = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                            }
                         }
                     }
-                }
 
                 if (mode == RecognitionMode.ANIME) {
                     OutlinedTextField(value = animeTitle, onValueChange = { animeTitle = it }, label = { Text("Anime concerné") }, singleLine = true)
@@ -872,7 +916,9 @@ private fun TrackEditDialog(
                             )
                         }
                     }
-                    OutlinedTextField(value = animeNumStr, onValueChange = { animeNumStr = it }, label = { Text("Numéro OP/ED") }, singleLine = true)
+                    if (animeType == AnimeThemeType.OPENING || animeType == AnimeThemeType.ENDING) {
+                        OutlinedTextField(value = animeNumStr, onValueChange = { animeNumStr = it }, label = { Text("Numéro OP/ED") }, singleLine = true)
+                    }
                 }
 
                 if (mode == RecognitionMode.OST) {
@@ -887,6 +933,13 @@ private fun TrackEditDialog(
                         }
                     }
                 }
+
+                OutlinedTextField(
+                    value = versionTag,
+                    onValueChange = { versionTag = it },
+                    label = { Text("Version (TV Size, Remix, Sped Up…)") },
+                    singleLine = true
+                )
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,

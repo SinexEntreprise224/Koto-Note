@@ -18,6 +18,7 @@ import com.example.data.local.CatalogTrackEntity
 import com.example.data.local.DismissedDuplicatePairEntity
 import com.example.data.local.ExcludedTrackEntity
 import com.example.data.local.FolderRuleEntity
+import com.example.data.local.InternalConflictAuditEntity
 import com.example.data.local.KotoNoteDao
 import com.example.data.local.PersonalPlaylistEntity
 import com.example.data.local.PlaylistTrackCrossRef
@@ -25,13 +26,19 @@ import com.example.data.local.QueueItemEntity
 import com.example.data.local.QueueItemWithTrack
 import com.example.data.local.TrackEntity
 import com.example.data.local.computeCompleteness
+import com.example.data.local.lockedManualFields
+import com.example.data.local.withLockedManualFields
 import com.example.data.lyrics.LrcExporter
 import com.example.data.lyrics.SyncedLyricsCodec
 import com.example.data.metadata.AudioMetadataEngine
 import com.example.data.preferences.SleepScheduleDataStore
+import com.example.data.recognition.AnimeArtistExclusionTracker
 import com.example.data.recognition.CatalogMatchingEngine
+import com.example.data.recognition.LocalConflictTrackers
 import com.example.data.recognition.ProfileEnrichmentEngine
 import com.example.data.recognition.RecognitionEngine
+import com.example.data.recognition.SourceFieldCategory
+import com.example.data.recognition.SourceRotationCodec
 import com.example.domain.model.AnimePlaylistGroup
 import com.example.domain.model.AnimeThemeType
 import com.example.domain.model.AnimeTrackDraft
@@ -43,6 +50,7 @@ import com.example.domain.model.FolderRuleType
 import com.example.domain.model.IdentificationField
 import com.example.domain.model.ListeningStatsSummary
 import com.example.domain.model.LyricsFormat
+import com.example.domain.model.ManualLockField
 import com.example.domain.model.NameSimilarity
 import com.example.domain.model.OstPlaylistGroup
 import com.example.domain.model.ProbableEntityDuplicate
@@ -57,12 +65,19 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import java.io.File
+
+data class LocalTrackerRunSummary(
+    val animeRemoved: Int = 0,
+    val crossArtistResolved: Int = 0,
+    val consistencyFixed: Int = 0
+)
 
 class KotoNoteRepository(
     private val context: Context,
@@ -78,17 +93,21 @@ class KotoNoteRepository(
 ) {
     val profileEnricher = ProfileEnrichmentEngine(recognitionEngine)
 
-    val activeTracksFlow: Flow<List<TrackEntity>> = dao.observeActiveTracks()
-    val recentTracksFlow: Flow<List<TrackEntity>> = dao.observeRecentTracks()
-    val folderRulesFlow: Flow<List<FolderRuleEntity>> = dao.observeFolderRules()
-    val personalPlaylistsFlow: Flow<List<PersonalPlaylistEntity>> = dao.observePersonalPlaylists()
-    val queueFlow: Flow<List<QueueItemWithTrack>> = dao.observeQueue()
-    val analysisLogsFlow: Flow<List<AnalysisLogEntity>> = dao.observeAnalysisLogs()
-    val animeProfilesFlow: Flow<List<AnimeProfileEntity>> = dao.observeAnimeProfiles()
-    val artistProfilesFlow: Flow<List<ArtistProfileEntity>> = dao.observeArtistProfiles()
-    val catalogTracksFlow: Flow<List<CatalogTrackEntity>> = dao.observeAllCatalogTracks()
-    val excludedTracksFlow: Flow<List<ExcludedTrackEntity>> = dao.observeExcludedTracks()
-    val dismissedDuplicatePairsFlow: Flow<List<DismissedDuplicatePairEntity>> = dao.observeDismissedDuplicatePairs()
+    val activeTracksFlow: Flow<List<TrackEntity>> = dao.observeActiveTracks().distinctUntilChanged()
+    val recentTracksFlow: Flow<List<TrackEntity>> = dao.observeRecentTracks().distinctUntilChanged()
+    val folderRulesFlow: Flow<List<FolderRuleEntity>> = dao.observeFolderRules().distinctUntilChanged()
+    val personalPlaylistsFlow: Flow<List<PersonalPlaylistEntity>> = dao.observePersonalPlaylists().distinctUntilChanged()
+    val personalPlaylistTrackCountsFlow: Flow<Map<Long, Int>> = dao.observePersonalPlaylistTrackCounts()
+        .map { rows -> rows.associate { it.playlistId to it.trackCount } }
+        .distinctUntilChanged()
+        .flowOn(Dispatchers.Default)
+    val queueFlow: Flow<List<QueueItemWithTrack>> = dao.observeQueue().distinctUntilChanged()
+    val analysisLogsFlow: Flow<List<AnalysisLogEntity>> = dao.observeAnalysisLogs().distinctUntilChanged()
+    val animeProfilesFlow: Flow<List<AnimeProfileEntity>> = dao.observeAnimeProfiles().distinctUntilChanged()
+    val artistProfilesFlow: Flow<List<ArtistProfileEntity>> = dao.observeArtistProfiles().distinctUntilChanged()
+    val catalogTracksFlow: Flow<List<CatalogTrackEntity>> = dao.observeAllCatalogTracks().distinctUntilChanged()
+    val excludedTracksFlow: Flow<List<ExcludedTrackEntity>> = dao.observeExcludedTracks().distinctUntilChanged()
+    val dismissedDuplicatePairsFlow: Flow<List<DismissedDuplicatePairEntity>> = dao.observeDismissedDuplicatePairs().distinctUntilChanged()
 
     @OptIn(ExperimentalCoroutinesApi::class)
     fun observeFavoriteTrackIds(): Flow<Set<Long>> = personalPlaylistsFlow.flatMapLatest { playlists ->
@@ -154,12 +173,11 @@ class KotoNoteRepository(
         WorkCategory.SERIES -> CatalogOwnerType.SERIES
     }
 
-    // Unified Works (Animes, Séries, Films) with 2-criteria completeness (Nom + Image) & catalog tracks
-    val dynamicWorkPlaylistsFlow: Flow<List<AnimePlaylistGroup>> = combine(
-        activeTracksFlow,
-        animeProfilesFlow,
-        catalogTracksFlow
-    ) { tracks, profiles, allCatalogs ->
+    private fun buildWorkPlaylistGroups(
+        tracks: List<TrackEntity>,
+        profiles: List<AnimeProfileEntity>,
+        allCatalogs: List<CatalogTrackEntity>
+    ): List<AnimePlaylistGroup> {
         val profilesByKey = profiles.associateBy { it.normalizedKey.trim().lowercase() }
         val groupedTracks = mutableMapOf<String, MutableList<TrackEntity>>()
         val catalogsByOwner = allCatalogs
@@ -172,7 +190,7 @@ class KotoNoteRepository(
         }
 
         val allKeys = (groupedTracks.keys + profilesByKey.keys).map { it.trim().lowercase() }.distinct()
-        allKeys.mapNotNull { key ->
+        return allKeys.mapNotNull { key ->
             val profile = profilesByKey[key]
             val workTracks = groupedTracks[key].orEmpty()
             val displayName = profile?.displayName?.takeIf { it.isNotBlank() }
@@ -186,19 +204,20 @@ class KotoNoteRepository(
                 else list.filter { it.themeType == null || it.themeType == AnimeThemeType.OST }
             }
 
-            val (openings, endings, osts) = if (category == WorkCategory.ANIME) {
+            val (openings, endings, osts, insertSongs) = if (category == WorkCategory.ANIME) {
                 val op = workTracks
                     .filter { it.recognitionMode != RecognitionMode.OST && (it.animeThemeType == AnimeThemeType.OPENING || it.animeThemeType == null) }
                     .sortedBy { it.animeThemeNumber ?: Int.MAX_VALUE }
                 val ed = workTracks
                     .filter { it.animeThemeType == AnimeThemeType.ENDING }
                     .sortedBy { it.animeThemeNumber ?: Int.MAX_VALUE }
+                val ins = workTracks
+                    .filter { it.animeThemeType == AnimeThemeType.INSERT_SONG }
                 val ost = workTracks
-                    .filter { it.animeThemeType == AnimeThemeType.OST || it.recognitionMode == RecognitionMode.OST }
-                Triple(op, ed, ost)
+                    .filter { it.animeThemeType == AnimeThemeType.OST || (it.recognitionMode == RecognitionMode.OST && it.animeThemeType != AnimeThemeType.INSERT_SONG) }
+                listOf(op, ed, ost, ins)
             } else {
-                // Séries & Films only contain OSTs (no OP, no ED)
-                Triple(emptyList(), emptyList(), workTracks)
+                listOf(emptyList(), emptyList(), workTracks, emptyList())
             }
 
             val completeness = ProfileCompleteness(
@@ -218,33 +237,19 @@ class KotoNoteRepository(
                 openings = openings,
                 endings = endings,
                 osts = osts,
+                insertSongs = insertSongs,
                 catalogTracks = ownerCatalogs
             )
         }.sortedBy { it.animeTitle.lowercase() }
-    }.flowOn(Dispatchers.Default)
+    }
 
-    // Dynamic Category: Artists with persisted profile details, 2-criteria completeness & catalog tracks
-    // Strictly excludes any registered Anime/Série/Film name so a Work NEVER appears as an Artist
-    val dynamicArtistPlaylistsFlow: Flow<List<ArtistPlaylistGroup>> = combine(
-        activeTracksFlow,
-        artistProfilesFlow,
-        animeProfilesFlow,
-        catalogTracksFlow
-    ) { tracks, profiles, works, allCatalogs ->
-        val forbiddenWorkKeys = buildSet {
-            works.forEach { w ->
-                add(w.normalizedKey.trim().lowercase())
-                val norm = NameSimilarity.normalize(w.displayName)
-                if (norm.isNotBlank()) add(norm)
-            }
-            tracks.forEach { t ->
-                extractSafeAnimeOrOstName(t)?.let { wn ->
-                    add(wn.trim().lowercase())
-                    val norm = NameSimilarity.normalize(wn)
-                    if (norm.isNotBlank()) add(norm)
-                }
-            }
-        }
+    private fun buildArtistPlaylistGroups(
+        tracks: List<TrackEntity>,
+        profiles: List<ArtistProfileEntity>,
+        works: List<AnimeProfileEntity>,
+        allCatalogs: List<CatalogTrackEntity>
+    ): List<ArtistPlaylistGroup> {
+        val forbiddenCorpus = AnimeArtistExclusionTracker.buildCorpus(works, tracks)
 
         val profilesByKey = profiles.associateBy { it.normalizedKey.trim().lowercase() }
         val groupedTracks = tracks
@@ -255,15 +260,14 @@ class KotoNoteRepository(
             .groupBy { it.ownerKey.trim().lowercase() }
 
         val allKeys = (groupedTracks.keys + profilesByKey.keys).map { it.trim().lowercase() }.distinct()
-        allKeys.mapNotNull { key ->
+        return allKeys.mapNotNull { key ->
             val profile = profilesByKey[key]
             val artistTracks = groupedTracks[key].orEmpty()
             val displayName = profile?.displayName?.takeIf { it.isNotBlank() }
                 ?: artistTracks.firstOrNull()?.artist?.trim()?.takeIf { it.isNotBlank() }
                 ?: return@mapNotNull null
 
-            val normName = NameSimilarity.normalize(displayName)
-            if (key in forbiddenWorkKeys || (normName.isNotBlank() && normName in forbiddenWorkKeys)) {
+            if (AnimeArtistExclusionTracker.isBlockedAnimeAsArtist(displayName, forbiddenCorpus, associatedTracks = artistTracks)) {
                 return@mapNotNull null
             }
 
@@ -283,7 +287,40 @@ class KotoNoteRepository(
                 catalogTracks = artistCatalogsByKey[key].orEmpty()
             )
         }.sortedBy { it.artistName.lowercase() }
-    }.flowOn(Dispatchers.Default)
+    }
+
+    suspend fun computeProbableEntityDuplicatesOnce(): List<ProbableEntityDuplicate> = withContext(Dispatchers.Default) {
+        val tracks = dao.getAllActiveTracksOnce()
+        val workProfiles = dao.getAnimeProfilesOnce()
+        val artistProfiles = dao.getArtistProfilesOnce()
+        val allCatalogs = dao.getAllCatalogTracksOnce()
+        val dismissed = dao.getDismissedDuplicatePairsOnce().map { it.pairKey }.toSet()
+        val works = buildWorkPlaylistGroups(tracks, workProfiles, allCatalogs)
+        val artists = buildArtistPlaylistGroups(tracks, artistProfiles, workProfiles, allCatalogs)
+        val artistDups = DuplicateAnalyzer.findProbableArtistDuplicates(artists, dismissed)
+        val workDups = DuplicateAnalyzer.findProbableWorkDuplicates(works, dismissed)
+        (artistDups + workDups).distinctBy { it.pairKey }.sortedByDescending { it.similarityPercent }
+    }
+
+    // Unified Works (Animes, Séries, Films) with 2-criteria completeness (Nom + Image) & catalog tracks
+    val dynamicWorkPlaylistsFlow: Flow<List<AnimePlaylistGroup>> = combine(
+        activeTracksFlow,
+        animeProfilesFlow,
+        catalogTracksFlow
+    ) { tracks, profiles, allCatalogs ->
+        buildWorkPlaylistGroups(tracks, profiles, allCatalogs)
+    }.distinctUntilChanged().flowOn(Dispatchers.Default)
+
+    // Dynamic Category: Artists with persisted profile details, 2-criteria completeness & catalog tracks
+    // Strictly excludes any registered Anime/Série/Film name so a Work NEVER appears as an Artist
+    val dynamicArtistPlaylistsFlow: Flow<List<ArtistPlaylistGroup>> = combine(
+        activeTracksFlow,
+        artistProfilesFlow,
+        animeProfilesFlow,
+        catalogTracksFlow
+    ) { tracks, profiles, works, allCatalogs ->
+        buildArtistPlaylistGroups(tracks, profiles, works, allCatalogs)
+    }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
     val dynamicOstPlaylistsFlow: Flow<List<OstPlaylistGroup>> = activeTracksFlow.map { tracks ->
         tracks.filter { it.recognitionMode == RecognitionMode.OST }
@@ -346,7 +383,7 @@ class KotoNoteRepository(
                     .sortedBy { it.computeCompleteness().completedCount }
             )
         )
-    }.flowOn(Dispatchers.Default)
+    }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
     val listeningStatsFlow: Flow<ListeningStatsSummary> = combine(
         activeTracksFlow,
@@ -425,7 +462,7 @@ class KotoNoteRepository(
             topWorks = topWorks,
             topArtists = topArtists
         )
-    }.flowOn(Dispatchers.Default)
+    }.distinctUntilChanged().flowOn(Dispatchers.Default)
 
     suspend fun runFullLibraryScanAndEnrich(
         triggerType: String,
@@ -477,6 +514,7 @@ class KotoNoteRepository(
                 summary = logSummary
             )
         )
+        runCatching { runSilentAnimeAsArtistCleanup() }
         runCatching { rematchExistingCatalogsAgainstLibrary() }
         summary
     }
@@ -499,6 +537,7 @@ class KotoNoteRepository(
         } else updated
         dao.updateTrack(finalTrack)
         ensureArtistProfileIfNotWork(finalTrack.artist)
+        runCatching { runSilentAnimeAsArtistCleanup() }
         finalTrack
     }
 
@@ -511,7 +550,8 @@ class KotoNoteRepository(
         if (field == IdentificationField.ARTIST) {
             ensureArtistProfileIfNotWork(updated.artist)
         }
-        updated
+        runCatching { runSilentAnimeAsArtistCleanup() }
+        dao.getTrackById(updated.id) ?: updated
     }
 
     suspend fun setTrackLocalArtwork(
@@ -559,6 +599,9 @@ class KotoNoteRepository(
                 ostWorkTitle = null,
                 ostWorkType = null,
                 ostWorkSummary = null,
+                versionTag = null,
+                featuredArtists = "",
+                manualOverrideFields = "",
                 artworkLocalPath = null,
                 artworkRemoteUrl = null,
                 artworkIsThemeSpecific = false,
@@ -573,6 +616,8 @@ class KotoNoteRepository(
                 confidenceScore = 0,
                 confidenceStatus = ConfidenceStatus.UNIDENTIFIED,
                 identificationExplanation = "",
+                rejectedSourcesJson = "",
+                resolvedFieldSourcesJson = "",
                 lastAnalyzedAt = 0L
             )
             dao.updateTrack(cleared)
@@ -583,8 +628,20 @@ class KotoNoteRepository(
             }
         }
 
+        val existingHadArtwork = existing != null &&
+            (!existing.artworkLocalPath.isNullOrBlank() || !existing.artworkRemoteUrl.isNullOrBlank())
+        val editedClearedArtwork = edited.artworkLocalPath.isNullOrBlank() && edited.artworkRemoteUrl.isNullOrBlank()
+        val existingHadLyrics = existing != null && SyncedLyricsCodec.hasValidSyncedTimecodes(existing.syncedLyricsLrc)
+        val editedClearedLyrics = !SyncedLyricsCodec.hasValidSyncedTimecodes(edited.syncedLyricsLrc)
+
+        val cleanedArtist = if (edited.artist.isNotBlank() && isWorkBlockedAsArtist(edited.artist)) {
+            ""
+        } else {
+            edited.artist.trim()
+        }
         val sanitized = edited.copy(
             title = newCleanTitle.ifBlank { edited.title },
+            artist = cleanedArtist,
             singer = "",
             album = "",
             year = null,
@@ -593,7 +650,26 @@ class KotoNoteRepository(
             modeValidated = true,
             ostWorkSummary = null,
             identificationExplanation = ""
-        )
+        ).let { base ->
+            var rotated = SourceRotationCodec.pruneExpiredRejections(base)
+            if (existingHadArtwork && editedClearedArtwork) {
+                rotated = SourceRotationCodec.withRejectedCurrentSource(rotated, SourceFieldCategory.ARTWORK)
+            }
+            if (existingHadLyrics && editedClearedLyrics) {
+                rotated = SourceRotationCodec.withRejectedCurrentSource(rotated, SourceFieldCategory.LYRICS)
+            }
+            rotated
+        }.let { base ->
+            val locksToAdd = buildSet {
+                if (base.title.isNotBlank()) add(ManualLockField.TITLE)
+                if (base.artist.isNotBlank()) add(ManualLockField.ARTIST)
+                if (!base.animeTitle.isNullOrBlank() || !base.ostWorkTitle.isNullOrBlank()) add(ManualLockField.WORK)
+                add(ManualLockField.CATEGORY)
+                if (base.animeThemeNumber != null) add(ManualLockField.THEME_NUMBER)
+                if (!base.versionTag.isNullOrBlank()) add(ManualLockField.VERSION)
+            }
+            base.withLockedManualFields(locksToAdd)
+        }
         val comp = sanitized.computeCompleteness()
         val confirmed = sanitized.copy(
             confidenceStatus = if (comp.isComplete) ConfidenceStatus.CONFIRMED_USER else ConfidenceStatus.NEEDS_REVIEW,
@@ -611,20 +687,191 @@ class KotoNoteRepository(
         }
         dao.updateTrack(resultTrack)
         ensureArtistProfileIfNotWork(resultTrack.artist)
+        runCatching { runSilentAnimeAsArtistCleanup() }
         runCatching { rematchExistingCatalogsAgainstLibrary() }
         resultTrack
+    }
+
+    suspend fun countActiveTracksOnce(): Int = dao.countActiveTracksOnce()
+
+    suspend fun unlockManualOverrides(trackId: Long): TrackEntity? = withContext(Dispatchers.IO) {
+        val track = dao.getTrackById(trackId) ?: return@withContext null
+        val unlocked = track.copy(manualOverrideFields = "")
+        dao.updateTrack(unlocked)
+        unlocked
+    }
+
+    suspend fun isWorkBlockedAsArtist(candidateName: String): Boolean = withContext(Dispatchers.IO) {
+        val clean = candidateName.trim()
+        if (clean.isBlank()) return@withContext false
+        val works = dao.getAnimeProfilesOnce()
+        val tracks = dao.getAllActiveTracksOnce()
+        val associated = tracks.filter { it.artist.trim().equals(clean, ignoreCase = true) }
+        val corpus = AnimeArtistExclusionTracker.buildCorpus(works, tracks)
+        AnimeArtistExclusionTracker.isBlockedAnimeAsArtist(
+            candidateArtist = clean,
+            corpus = corpus,
+            minConfidencePercent = AnimeArtistExclusionTracker.DEFAULT_CONFIDENCE_THRESHOLD,
+            associatedTracks = associated
+        )
+    }
+
+    /**
+     * Tracker silencieux (offscreen) : exécute les trackers locaux sans réseau et sans UI visible.
+     */
+    suspend fun runSilentAnimeAsArtistCleanup() {
+        runAllLocalTrackersSilently(includeConsistency = false)
+    }
+
+    suspend fun runAllLocalTrackersSilently(
+        includeConsistency: Boolean = true
+    ): LocalTrackerRunSummary = withContext(Dispatchers.IO) {
+        val audits = mutableListOf<InternalConflictAuditEntity>()
+        var animeRemoved = 0
+        var crossArtistResolved = 0
+        var consistencyFixed = 0
+
+        val works = dao.getAnimeProfilesOnce()
+        var tracks = dao.getAllActiveTracksOnce()
+        val corpus = AnimeArtistExclusionTracker.buildCorpus(works, tracks)
+
+        // Tracker 1 : Probabiliste (>= 75 %) — supprime automatiquement les animés/œuvres détectés parmi les artistes
+        if (works.isNotEmpty() || tracks.any { !it.animeTitle.isNullOrBlank() || !it.ostWorkTitle.isNullOrBlank() }) {
+            val tracksByArtistKey = tracks.filter { it.artist.isNotBlank() }
+                .groupBy { it.artist.trim().lowercase() }
+
+            dao.getArtistProfilesOnce().forEach { artist ->
+                val associated = tracksByArtistKey[artist.normalizedKey.trim().lowercase()]
+                    ?: tracksByArtistKey[artist.displayName.trim().lowercase()]
+                    ?: emptyList()
+                val match = AnimeArtistExclusionTracker.findMatchingRegisteredWork(
+                    candidateArtist = artist.displayName,
+                    corpus = corpus,
+                    minConfidencePercent = AnimeArtistExclusionTracker.DEFAULT_CONFIDENCE_THRESHOLD,
+                    associatedTracks = associated
+                ) ?: AnimeArtistExclusionTracker.findMatchingRegisteredWork(
+                    candidateArtist = artist.normalizedKey,
+                    corpus = corpus,
+                    minConfidencePercent = AnimeArtistExclusionTracker.DEFAULT_CONFIDENCE_THRESHOLD,
+                    associatedTracks = associated
+                )
+                if (match != null) {
+                    dao.deleteArtistProfile(artist.id)
+                    animeRemoved++
+                    audits += InternalConflictAuditEntity(
+                        trackerType = "ANIME_AS_ARTIST",
+                        entityKey = artist.normalizedKey,
+                        detailsSummary = "Profil artiste '${artist.displayName}' supprimé (${match.confidencePercent}% -> '${match.matchedDisplayName}')",
+                        confidencePercent = match.confidencePercent,
+                        actionTaken = "DELETED_ARTIST_PROFILE"
+                    )
+                }
+            }
+
+            dao.getAllCatalogTracksOnce()
+                .filter { it.ownerType == CatalogOwnerType.ARTIST }
+                .map { it.ownerKey to it.ownerDisplayName }
+                .distinct()
+                .forEach { (ownerKey, ownerDisplay) ->
+                    val associated = tracksByArtistKey[ownerKey.trim().lowercase()].orEmpty()
+                    val match = AnimeArtistExclusionTracker.findMatchingRegisteredWork(
+                        candidateArtist = ownerDisplay,
+                        corpus = corpus,
+                        minConfidencePercent = AnimeArtistExclusionTracker.DEFAULT_CONFIDENCE_THRESHOLD,
+                        associatedTracks = associated
+                    ) ?: AnimeArtistExclusionTracker.findMatchingRegisteredWork(
+                        candidateArtist = ownerKey,
+                        corpus = corpus,
+                        minConfidencePercent = AnimeArtistExclusionTracker.DEFAULT_CONFIDENCE_THRESHOLD,
+                        associatedTracks = associated
+                    )
+                    if (match != null) {
+                        dao.deleteCatalogTracksForOwner(CatalogOwnerType.ARTIST, ownerKey)
+                        animeRemoved++
+                        audits += InternalConflictAuditEntity(
+                            trackerType = "ANIME_AS_ARTIST",
+                            entityKey = ownerKey,
+                            detailsSummary = "Catalogue artiste '$ownerDisplay' supprimé (${match.confidencePercent}% -> '${match.matchedDisplayName}')",
+                            confidencePercent = match.confidencePercent,
+                            actionTaken = "DELETED_ARTIST_CATALOG"
+                        )
+                    }
+                }
+
+            tracks.forEach { track ->
+                val sanitized = AnimeArtistExclusionTracker.sanitizeTrackIfArtistIsWork(track, corpus)
+                if (sanitized != null && sanitized != track) {
+                    dao.updateTrack(sanitized)
+                    animeRemoved++
+                    audits += InternalConflictAuditEntity(
+                        trackerType = "ANIME_AS_ARTIST",
+                        entityKey = track.artist.lowercase(),
+                        detailsSummary = "Champ artiste '${track.artist}' retiré sur '${track.title}'",
+                        confidencePercent = 85,
+                        actionTaken = "SANITIZED_TRACK_ARTIST",
+                        trackId = track.id
+                    )
+                }
+            }
+            tracks = dao.getAllActiveTracksOnce()
+        }
+
+        // Tracker 2 : Conflits inter-artistes (dissocie automatiquement sans confirmation)
+        val crossRes = LocalConflictTrackers.resolveCrossArtistConflicts(
+            tracks = tracks,
+            catalogItems = dao.getAllCatalogTracksOnce(),
+            artistMatchesFn = { a, b -> recognitionEngine.artistMatches(a, b) }
+        )
+        crossRes.clearedCatalogItems.forEach { dao.updateCatalogTrack(it) }
+        crossRes.updatedTracks.forEach { dao.updateTrack(it) }
+        crossArtistResolved = crossRes.clearedCatalogItems.size + crossRes.updatedTracks.size
+        audits += crossRes.auditEntries
+
+        // Tracker 3 : Vérification de cohérence purement locale (inversions, bruit, mode)
+        if (includeConsistency) {
+            val latestTracks = if (crossRes.updatedTracks.isNotEmpty()) dao.getAllActiveTracksOnce() else tracks
+            val consistencyRes = LocalConflictTrackers.verifyLocalConsistency(
+                tracks = latestTracks,
+                workCorpus = corpus,
+                artistMatchesFn = { a, b -> recognitionEngine.artistMatches(a, b) }
+            )
+            consistencyRes.updatedTracks.forEach { dao.updateTrack(it) }
+            consistencyFixed = consistencyRes.updatedTracks.size
+            audits += consistencyRes.auditEntries
+        }
+
+        if (audits.isNotEmpty()) {
+            dao.insertConflictAudits(audits)
+            dao.pruneOldConflictAudits(250)
+        }
+
+        LocalTrackerRunSummary(
+            animeRemoved = animeRemoved,
+            crossArtistResolved = crossArtistResolved,
+            consistencyFixed = consistencyFixed
+        )
     }
 
     private suspend fun ensureArtistProfileIfNotWork(artistName: String) {
         val cleanArtist = artistName.trim()
         if (cleanArtist.isBlank()) return
         val key = cleanArtist.lowercase()
-        val norm = NameSimilarity.normalize(cleanArtist)
         val works = dao.getAnimeProfilesOnce()
-        val isWork = works.any { w ->
-            w.normalizedKey == key || (norm.isNotBlank() && NameSimilarity.normalize(w.displayName) == norm)
+        val tracks = dao.getAllActiveTracksOnce()
+        val associated = tracks.filter { it.artist.trim().equals(cleanArtist, ignoreCase = true) }
+        val corpus = AnimeArtistExclusionTracker.buildCorpus(works, tracks)
+        if (AnimeArtistExclusionTracker.isBlockedAnimeAsArtist(
+                candidateArtist = cleanArtist,
+                corpus = corpus,
+                minConfidencePercent = AnimeArtistExclusionTracker.DEFAULT_CONFIDENCE_THRESHOLD,
+                associatedTracks = associated
+            )
+        ) {
+            dao.deleteArtistProfileByKey(key)
+            dao.deleteCatalogTracksForOwner(CatalogOwnerType.ARTIST, key)
+            return
         }
-        if (!isWork && dao.getArtistProfileByKey(key) == null) {
+        if (dao.getArtistProfileByKey(key) == null) {
             dao.upsertArtistProfile(
                 ArtistProfileEntity(
                     normalizedKey = key,
@@ -917,46 +1164,68 @@ class KotoNoteRepository(
             }
         }
 
-        val workForbiddenKeys = buildSet {
-            existingAnimes.values.forEach { w ->
-                add(w.normalizedKey.trim().lowercase())
-                val norm = NameSimilarity.normalize(w.displayName)
-                if (norm.isNotBlank()) add(norm)
-            }
-            tracks.forEach { t ->
-                extractSafeAnimeOrOstName(t)?.let { wn ->
-                    add(wn.trim().lowercase())
-                    val norm = NameSimilarity.normalize(wn)
-                    if (norm.isNotBlank()) add(norm)
-                }
-            }
-        }
+        val forbiddenCorpus = AnimeArtistExclusionTracker.buildCorpus(existingAnimes.values.toList(), tracks)
+        val tracksByArtistKey = tracks.filter { it.artist.isNotBlank() }
+            .groupBy { it.artist.trim().lowercase() }
 
-        // Remove any accidental artist profile whose name matches a Work
+        // Silently remove any artist profile whose name/alias matches an Anime or Work on the device (>= 75%)
+        val removedArtistKeys = mutableSetOf<String>()
         existingArtists.values.toList().forEach { artistProf ->
-            val norm = NameSimilarity.normalize(artistProf.displayName)
-            if (artistProf.normalizedKey.trim().lowercase() in workForbiddenKeys || (norm.isNotBlank() && norm in workForbiddenKeys)) {
+            val k = artistProf.normalizedKey.trim().lowercase()
+            val associated = tracksByArtistKey[k]
+                ?: tracksByArtistKey[artistProf.displayName.trim().lowercase()]
+                ?: emptyList()
+            if (AnimeArtistExclusionTracker.isBlockedAnimeAsArtist(
+                    candidateArtist = artistProf.displayName,
+                    corpus = forbiddenCorpus,
+                    associatedTracks = associated
+                ) ||
+                AnimeArtistExclusionTracker.isBlockedAnimeAsArtist(
+                    candidateArtist = artistProf.normalizedKey,
+                    corpus = forbiddenCorpus,
+                    associatedTracks = associated
+                )
+            ) {
                 removeArtistIds.add(artistProf.id)
-                existingArtists.remove(artistProf.normalizedKey.trim().lowercase())
+                existingArtists.remove(k)
+                removedArtistKeys.add(k)
             }
         }
 
+        // Clean any bogus track.artist equal to a registered anime/work
+        val sanitizedTracks = mutableListOf<TrackEntity>()
         tracks.forEach { track ->
-            val artistName = track.artist.trim()
-            if (artistName.isNotBlank()) {
-                val key = artistName.lowercase()
-                val norm = NameSimilarity.normalize(artistName)
-                val isWork = key in workForbiddenKeys || (norm.isNotBlank() && norm in workForbiddenKeys)
-                if (!isWork && !existingArtists.containsKey(key)) {
-                    val prof = ArtistProfileEntity(normalizedKey = key, displayName = artistName)
-                    newArtists.add(prof)
-                    existingArtists[key] = prof
+            val sanitized = AnimeArtistExclusionTracker.sanitizeTrackIfArtistIsWork(track, forbiddenCorpus)
+            if (sanitized != null && sanitized != track) {
+                sanitizedTracks.add(sanitized)
+            } else {
+                val artistName = track.artist.trim()
+                if (artistName.isNotBlank()) {
+                    val key = artistName.lowercase()
+                    val associated = tracksByArtistKey[key].orEmpty()
+                    if (!AnimeArtistExclusionTracker.isBlockedAnimeAsArtist(
+                            candidateArtist = artistName,
+                            corpus = forbiddenCorpus,
+                            associatedTracks = associated
+                        ) &&
+                        !existingArtists.containsKey(key)
+                    ) {
+                        val prof = ArtistProfileEntity(normalizedKey = key, displayName = artistName)
+                        newArtists.add(prof)
+                        existingArtists[key] = prof
+                    }
                 }
             }
         }
 
         if (newAnimes.isNotEmpty() || removeArtistIds.isNotEmpty() || newArtists.isNotEmpty()) {
             dao.syncProfilesBatch(newAnimes, removeArtistIds, newArtists)
+        }
+        removedArtistKeys.forEach { k ->
+            dao.deleteCatalogTracksForOwner(CatalogOwnerType.ARTIST, k)
+        }
+        sanitizedTracks.forEach { updated ->
+            dao.updateTrack(updated)
         }
     }
 
@@ -971,12 +1240,18 @@ class KotoNoteRepository(
             )
             val enriched = profileEnricher.enrichAnimeProfile(current)
             val id = dao.upsertAnimeProfile(enriched)
+            runSilentAnimeAsArtistCleanup()
             if (enriched.id == 0L) enriched.copy(id = id) else enriched
         }
 
     suspend fun enrichSingleArtistProfile(artistName: String): ArtistProfileEntity = withContext(Dispatchers.IO) {
         val clean = artistName.trim()
         val key = clean.lowercase()
+        if (isWorkBlockedAsArtist(clean)) {
+            dao.deleteArtistProfileByKey(key)
+            dao.deleteCatalogTracksForOwner(CatalogOwnerType.ARTIST, key)
+            return@withContext ArtistProfileEntity(normalizedKey = key, displayName = clean)
+        }
         val current = dao.getArtistProfileByKey(key) ?: ArtistProfileEntity(
             normalizedKey = key,
             displayName = clean
@@ -1044,6 +1319,7 @@ class KotoNoteRepository(
         val savedId = dao.saveOrRenameAnimeProfileAtomically(draft, oldKey)
         // Ensure a saved Work (Anime / Série / Film) never lingers as an Artist profile
         dao.deleteArtistProfileByKey(newKey)
+        runSilentAnimeAsArtistCleanup()
         val persisted = if (draft.id == 0L) draft.copy(id = savedId) else draft
 
         if (autoSearchMissing && !persisted.computeCompleteness().isComplete && recognitionEngine.isNetworkAvailable()) {
@@ -1066,6 +1342,15 @@ class KotoNoteRepository(
         val cleanName = name.trim()
         val newKey = cleanName.lowercase()
         val oldKey = originalKey?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+
+        // Automatically block offscreen if attempting to save a registered Anime/Work as an Artist
+        if (isWorkBlockedAsArtist(cleanName)) {
+            dao.deleteArtistProfileByKey(newKey)
+            oldKey?.let { dao.deleteArtistProfileByKey(it) }
+            dao.deleteCatalogTracksForOwner(CatalogOwnerType.ARTIST, newKey)
+            return@withContext ArtistProfileEntity(normalizedKey = newKey, displayName = cleanName)
+        }
+
         val oldProfile = oldKey?.let { dao.getArtistProfileByKey(it) }
         val targetExisting = dao.getArtistProfileByKey(newKey)
         val base = targetExisting ?: oldProfile
@@ -1151,9 +1436,10 @@ class KotoNoteRepository(
             )
         }
         val effectiveRole = if (workCategory == WorkCategory.ANIME) role else AnimeThemeType.OST
-        val effectiveNum = if (workCategory == WorkCategory.ANIME && effectiveRole != AnimeThemeType.OST) themeNumber else null
+        val effectiveNum = if (workCategory == WorkCategory.ANIME && effectiveRole != AnimeThemeType.OST && effectiveRole != AnimeThemeType.INSERT_SONG) themeNumber else null
         val updated = buildTrackAssignedToWork(track, cleanWork, effectiveRole, effectiveNum, workCategory)
         dao.updateTrack(updated)
+        runSilentAnimeAsArtistCleanup()
         updated
     }
 
@@ -1177,10 +1463,11 @@ class KotoNoteRepository(
         }
         assignments.forEach { draft ->
             val effectiveRole = if (workCategory == WorkCategory.ANIME) draft.role else AnimeThemeType.OST
-            val effectiveNum = if (workCategory == WorkCategory.ANIME && effectiveRole != AnimeThemeType.OST) draft.themeNumber else null
+            val effectiveNum = if (workCategory == WorkCategory.ANIME && effectiveRole != AnimeThemeType.OST && effectiveRole != AnimeThemeType.INSERT_SONG) draft.themeNumber else null
             val updated = buildTrackAssignedToWork(draft.track, cleanWork, effectiveRole, effectiveNum, workCategory)
             dao.updateTrack(updated)
         }
+        runSilentAnimeAsArtistCleanup()
         assignments.size
     }
 
@@ -1199,9 +1486,9 @@ class KotoNoteRepository(
             ostWorkType = "Animé",
             ostWorkSummary = null,
             animeThemeType = role,
-            animeThemeNumber = if (role == AnimeThemeType.OST) null else themeNumber,
+            animeThemeNumber = if (role == AnimeThemeType.OST || role == AnimeThemeType.INSERT_SONG) null else themeNumber,
             confidenceStatus = ConfidenceStatus.CONFIRMED_USER
-        )
+        ).withLockedManualFields(setOf(ManualLockField.WORK, ManualLockField.CATEGORY, ManualLockField.THEME_NUMBER))
         WorkCategory.SERIES, WorkCategory.FILM -> track.copy(
             recognitionMode = RecognitionMode.OST,
             modeValidated = true,
@@ -1212,7 +1499,7 @@ class KotoNoteRepository(
             animeThemeType = AnimeThemeType.OST,
             animeThemeNumber = null,
             confidenceStatus = ConfidenceStatus.CONFIRMED_USER
-        )
+        ).withLockedManualFields(setOf(ManualLockField.WORK, ManualLockField.CATEGORY))
     }
 
     suspend fun removeTrackFromWork(track: TrackEntity) = withContext(Dispatchers.IO) {
@@ -1231,10 +1518,15 @@ class KotoNoteRepository(
     suspend fun assignTrackToArtist(track: TrackEntity, artistName: String): TrackEntity = withContext(Dispatchers.IO) {
         val cleanArtist = artistName.trim()
         val key = cleanArtist.lowercase()
+        if (isWorkBlockedAsArtist(cleanArtist)) {
+            dao.deleteArtistProfileByKey(key)
+            dao.deleteCatalogTracksForOwner(CatalogOwnerType.ARTIST, key)
+            return@withContext track
+        }
         if (dao.getArtistProfileByKey(key) == null) {
             dao.upsertArtistProfile(ArtistProfileEntity(normalizedKey = key, displayName = cleanArtist))
         }
-        val updated = track.copy(artist = cleanArtist, singer = "")
+        val updated = track.copy(artist = cleanArtist, singer = "").withLockedManualFields(setOf(ManualLockField.ARTIST))
         dao.updateTrack(updated)
         runCatching { rematchExistingCatalogsAgainstLibrary() }
         updated
@@ -1244,11 +1536,16 @@ class KotoNoteRepository(
         if (tracks.isEmpty()) return@withContext 0
         val cleanArtist = artistName.trim()
         val key = cleanArtist.lowercase()
+        if (isWorkBlockedAsArtist(cleanArtist)) {
+            dao.deleteArtistProfileByKey(key)
+            dao.deleteCatalogTracksForOwner(CatalogOwnerType.ARTIST, key)
+            return@withContext 0
+        }
         if (dao.getArtistProfileByKey(key) == null) {
             dao.upsertArtistProfile(ArtistProfileEntity(normalizedKey = key, displayName = cleanArtist))
         }
         tracks.forEach { track ->
-            val updated = track.copy(artist = cleanArtist, singer = "")
+            val updated = track.copy(artist = cleanArtist, singer = "").withLockedManualFields(setOf(ManualLockField.ARTIST))
             dao.updateTrack(updated)
         }
         runCatching { rematchExistingCatalogsAgainstLibrary() }
@@ -1267,6 +1564,11 @@ class KotoNoteRepository(
         val cleanOwner = ownerDisplayName.trim()
         if (cleanOwner.isBlank()) return@withContext emptyList()
         val ownerKey = cleanOwner.lowercase()
+        if (ownerType == CatalogOwnerType.ARTIST && isWorkBlockedAsArtist(cleanOwner)) {
+            dao.deleteArtistProfileByKey(ownerKey)
+            dao.deleteCatalogTracksForOwner(CatalogOwnerType.ARTIST, ownerKey)
+            return@withContext emptyList()
+        }
         val existing = dao.getCatalogTracksForOwnerOnce(ownerType, ownerKey)
         val fetched = catalogMatchingEngine.fetchRemoteCatalog(ownerType, cleanOwner)
         val localTracks = dao.getAllActiveTracksOnce()
@@ -1276,7 +1578,10 @@ class KotoNoteRepository(
             dao.deleteCatalogTracksForOwner(ownerType, ownerKey)
             dao.upsertCatalogTracks(merged.map { it.copy(id = 0) })
         }
-        dao.getCatalogTracksForOwnerOnce(ownerType, ownerKey)
+        val persisted = dao.getCatalogTracksForOwnerOnce(ownerType, ownerKey)
+        promoteMatchedCatalogTracksToLibrary(persisted)
+        runCatching { runAllLocalTrackersSilently(includeConsistency = false) }
+        persisted
     }
 
     suspend fun rematchExistingCatalogsAgainstLibrary() = withContext(Dispatchers.IO) {
@@ -1287,6 +1592,86 @@ class KotoNoteRepository(
         rematched.forEachIndexed { idx, updated ->
             if (updated != existing[idx]) {
                 dao.updateCatalogTrack(updated)
+            }
+        }
+        promoteMatchedCatalogTracksToLibrary(rematched)
+    }
+
+    /**
+     * Promeut pleinement chaque morceau local identifié via un catalogue afin qu'il apparaisse
+     * comme un morceau complet dans l'onglet Artistes / Bibliothèque (artiste, titre nettoyé, pochette, statut).
+     */
+    private suspend fun promoteMatchedCatalogTracksToLibrary(catalogItems: List<CatalogTrackEntity>) {
+        if (catalogItems.isEmpty()) return
+        val matched = catalogItems.filter {
+            it.matchedTrackId != null &&
+                (it.isManualMatch || it.matchScore >= catalogMatchingEngine.adaptiveMatchThresholdFor(it))
+        }
+        if (matched.isEmpty()) return
+
+        val tracksById = dao.getAllActiveTracksOnce().associateBy { it.id }.toMutableMap()
+        val artistsByKey = dao.getArtistProfilesOnce().associateBy { it.normalizedKey.trim().lowercase() }
+        val worksByKey = dao.getAnimeProfilesOnce().associateBy { it.normalizedKey.trim().lowercase() }
+
+        matched.forEach { cat ->
+            val tid = cat.matchedTrackId ?: return@forEach
+            val track = tracksById[tid] ?: return@forEach
+            // Never steal a track locked or strongly owned by another artist
+            if (cat.ownerType == CatalogOwnerType.ARTIST &&
+                ManualLockField.ARTIST in track.lockedManualFields() &&
+                track.artist.isNotBlank() &&
+                !recognitionEngine.artistMatches(cat.ownerDisplayName, track.artist)
+            ) {
+                return@forEach
+            }
+
+            var promoted = catalogMatchingEngine.applyCatalogAssociationToTrack(
+                track = track,
+                catalog = cat,
+                userConfirmed = cat.isManualMatch
+            )
+
+            // Inherit artwork from Artist or Work profile if track still lacks artwork
+            val missingArt = promoted.artworkLocalPath.isNullOrBlank() && promoted.artworkRemoteUrl.isNullOrBlank()
+            if (missingArt) {
+                val ownerArtLocal: String?
+                val ownerArtRemote: String?
+                if (cat.ownerType == CatalogOwnerType.ARTIST) {
+                    val prof = artistsByKey[cat.ownerKey.trim().lowercase()]
+                    ownerArtLocal = prof?.imageLocalPath
+                    ownerArtRemote = prof?.imageRemoteUrl
+                } else {
+                    val prof = worksByKey[cat.ownerKey.trim().lowercase()]
+                    ownerArtLocal = prof?.imageLocalPath
+                    ownerArtRemote = prof?.imageRemoteUrl
+                }
+                if (!ownerArtLocal.isNullOrBlank() || !ownerArtRemote.isNullOrBlank()) {
+                    promoted = promoted.copy(
+                        artworkLocalPath = promoted.artworkLocalPath ?: ownerArtLocal,
+                        artworkRemoteUrl = promoted.artworkRemoteUrl ?: ownerArtRemote
+                    )
+                }
+            }
+
+            val comp = promoted.computeCompleteness()
+            val updatedScore = maxOf(promoted.confidenceScore, comp.percent)
+            val updatedStatus = when {
+                promoted.confidenceStatus == ConfidenceStatus.CONFIRMED_USER -> ConfidenceStatus.CONFIRMED_USER
+                comp.isComplete -> ConfidenceStatus.CONFIRMED_AUTO
+                comp.completedCount >= 2 && promoted.confidenceStatus == ConfidenceStatus.UNIDENTIFIED -> ConfidenceStatus.NEEDS_REVIEW
+                else -> promoted.confidenceStatus
+            }
+            promoted = promoted.copy(
+                confidenceScore = updatedScore,
+                confidenceStatus = updatedStatus
+            )
+
+            if (promoted != track) {
+                dao.updateTrack(promoted)
+                tracksById[tid] = promoted
+                if (promoted.artist.isNotBlank()) {
+                    ensureArtistProfileIfNotWork(promoted.artist)
+                }
             }
         }
     }

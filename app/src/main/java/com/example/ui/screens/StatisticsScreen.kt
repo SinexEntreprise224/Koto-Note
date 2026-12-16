@@ -50,12 +50,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Size
 import com.example.data.local.TrackEntity
 import com.example.domain.model.ListeningStatsSummary
 import com.example.domain.model.RankedStatItem
@@ -412,10 +416,24 @@ private fun RankedGroupRow(
             RankBadge(rank = rank)
             Spacer(Modifier.width(10.dp))
             val shape = if (circular) CircleShape else RoundedCornerShape(12.dp)
-            val model: Any? = when {
-                !item.artworkLocalPath.isNullOrBlank() && File(item.artworkLocalPath).exists() -> File(item.artworkLocalPath)
-                !item.artworkRemoteUrl.isNullOrBlank() -> item.artworkRemoteUrl
-                else -> null
+            val context = LocalContext.current
+            val sizePx = with(LocalDensity.current) { 48.dp.roundToPx().coerceAtLeast(1) }
+            val modelData: Any? = remember(item.artworkLocalPath, item.artworkRemoteUrl) {
+                when {
+                    !item.artworkLocalPath.isNullOrBlank() -> File(item.artworkLocalPath)
+                    !item.artworkRemoteUrl.isNullOrBlank() -> item.artworkRemoteUrl
+                    else -> null
+                }
+            }
+            var imageFailed by remember(modelData) { mutableStateOf(false) }
+            val imageRequest = remember(context, modelData, sizePx) {
+                modelData?.let { data ->
+                    ImageRequest.Builder(context)
+                        .data(data)
+                        .size(Size(sizePx, sizePx))
+                        .crossfade(false)
+                        .build()
+                }
             }
             Surface(
                 color = MaterialTheme.colorScheme.surfaceVariant,
@@ -424,11 +442,12 @@ private fun RankedGroupRow(
                     .size(48.dp)
                     .clip(shape)
             ) {
-                if (model != null) {
+                if (imageRequest != null && !imageFailed) {
                     AsyncImage(
-                        model = model,
+                        model = imageRequest,
                         contentDescription = item.name,
                         contentScale = ContentScale.Crop,
+                        onError = { imageFailed = true },
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {

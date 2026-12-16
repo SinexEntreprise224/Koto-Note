@@ -31,7 +31,15 @@ data class ExtractedAudioMetadata(
     val durationMs: Long,
     val artworkLocalPath: String?,
     val sidecarLrc: String?,
-    val audioSignature: String
+    val audioSignature: String,
+    val albumArtist: String? = null,
+    val composer: String? = null,
+    val grouping: String? = null,
+    val trackNumberTag: Int? = null,
+    val discNumberTag: Int? = null,
+    val customTags: Map<String, String> = emptyMap(),
+    val metadataSource: String? = null,
+    val filenameSource: String? = null
 )
 
 data class MetadataWriteResult(
@@ -45,6 +53,11 @@ class AudioMetadataEngine(private val context: Context) {
         File(context.filesDir, "artwork_cache").apply { mkdirs() }
     }
 
+    private fun parsePositiveIndex(raw: String?): Int? {
+        val clean = raw?.trim()?.substringBefore('/')?.trim() ?: return null
+        return clean.toIntOrNull()?.takeIf { it > 0 }
+    }
+
     suspend fun extractMetadata(
         contentUri: Uri,
         filePath: String,
@@ -53,7 +66,12 @@ class AudioMetadataEngine(private val context: Context) {
     ): ExtractedAudioMetadata = withContext(Dispatchers.IO) {
         var title: String? = null
         var artist: String? = null
+        var albumArtist: String? = null
         var album: String? = null
+        var composer: String? = null
+        var grouping: String? = null
+        var trackNumberTag: Int? = null
+        var discNumberTag: Int? = null
         var year: Int? = null
         var genre: String? = null
         var comment: String? = null
@@ -61,6 +79,8 @@ class AudioMetadataEngine(private val context: Context) {
         var sampleRateHz = 0
         var durationMs = 0L
         var artworkBytes: ByteArray? = null
+        val customTags = linkedMapOf<String, String>()
+        val sourceMarkers = linkedSetOf<String>()
 
         val file = File(filePath)
         // 1. Try mp3agic for rich ID3 reading when file path is readable MP3
@@ -71,15 +91,43 @@ class AudioMetadataEngine(private val context: Context) {
                 sampleRateHz = mp3.sampleRate
                 durationMs = mp3.lengthInMilliseconds
                 if (mp3.hasId3v2Tag()) {
+                    sourceMarkers += "ID3v2"
                     val tag = mp3.id3v2Tag
                     title = tag.title?.takeIf { it.isNotBlank() }
                     artist = tag.artist?.takeIf { it.isNotBlank() }
+                    albumArtist = tag.albumArtist?.takeIf { it.isNotBlank() }
                     album = tag.album?.takeIf { it.isNotBlank() }
+                    composer = tag.composer?.takeIf { it.isNotBlank() }
+                    grouping = tag.grouping?.takeIf { it.isNotBlank() }
+                    trackNumberTag = parsePositiveIndex(tag.track)
+                    discNumberTag = parsePositiveIndex(tag.partOfSet)
                     year = tag.year?.trim()?.take(4)?.toIntOrNull()
                     genre = tag.genreDescription?.takeIf { it.isNotBlank() }
                     comment = tag.comment?.takeIf { it.isNotBlank() }
                     artworkBytes = tag.albumImage
+
+                    // Extract custom TXXX user-defined frames if present
+                    runCatching {
+                        val txxxSet = tag.frameSets["TXXX"]
+                        txxxSet?.frames?.forEach { frame ->
+                            val rawBytes = frame.data
+                            if (rawBytes != null && rawBytes.size > 2) {
+                                val text = String(rawBytes, 1, rawBytes.size - 1, Charsets.UTF_8)
+                                    .replace("\u0000", "|")
+                                    .trim('|')
+                                val sep = text.indexOf('|')
+                                if (sep > 0 && sep < text.lastIndex) {
+                                    val k = text.substring(0, sep).trim()
+                                    val v = text.substring(sep + 1).trim()
+                                    if (k.isNotBlank() && v.isNotBlank()) {
+                                        customTags[k] = v
+                                    }
+                                }
+                            }
+                        }
+                    }
                 } else if (mp3.hasId3v1Tag()) {
+                    sourceMarkers += "ID3v1"
                     val tag = mp3.id3v1Tag
                     title = tag.title?.takeIf { it.isNotBlank() }
                     artist = tag.artist?.takeIf { it.isNotBlank() }
@@ -94,19 +142,43 @@ class AudioMetadataEngine(private val context: Context) {
         val retriever = MediaMetadataRetriever()
         runCatching {
             retriever.setDataSource(context, contentUri)
+            var usedRetrieverTag = false
             if (title.isNullOrBlank()) {
                 title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
                     ?.takeIf { it.isNotBlank() }
+                if (title != null) usedRetrieverTag = true
+            }
+            val retrieverArtist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
+                ?.takeIf { it.isNotBlank() }
+            val retrieverAlbumArtist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST)
+                ?.takeIf { it.isNotBlank() }
+            if (albumArtist.isNullOrBlank() && retrieverAlbumArtist != null) {
+                albumArtist = retrieverAlbumArtist
+                usedRetrieverTag = true
             }
             if (artist.isNullOrBlank()) {
-                artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
-                    ?.takeIf { it.isNotBlank() }
-                    ?: retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST)
-                        ?.takeIf { it.isNotBlank() }
+                artist = retrieverArtist ?: retrieverAlbumArtist
+                if (artist != null) usedRetrieverTag = true
             }
             if (album.isNullOrBlank()) {
                 album = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)
                     ?.takeIf { it.isNotBlank() }
+                if (album != null) usedRetrieverTag = true
+            }
+            if (composer.isNullOrBlank()) {
+                composer = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_COMPOSER)
+                    ?.takeIf { it.isNotBlank() }
+                if (composer != null) usedRetrieverTag = true
+            }
+            if (trackNumberTag == null) {
+                trackNumberTag = parsePositiveIndex(
+                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER)
+                )
+            }
+            if (discNumberTag == null) {
+                discNumberTag = parsePositiveIndex(
+                    retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DISC_NUMBER)
+                )
             }
             if (year == null) {
                 year = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_YEAR)
@@ -132,6 +204,7 @@ class AudioMetadataEngine(private val context: Context) {
             if (artworkBytes == null) {
                 artworkBytes = retriever.embeddedPicture
             }
+            if (usedRetrieverTag) sourceMarkers += "MediaMetadataRetriever"
         }
         runCatching { retriever.release() }
 
@@ -152,20 +225,9 @@ class AudioMetadataEngine(private val context: Context) {
             if (part.startsWith("singer=")) singer = part.removePrefix("singer=").takeIf { it.isNotBlank() }
             if (part == "modeValidated=true") modeValidated = true
         }
-        if (singer.isNullOrBlank()) {
-            val composer = runCatching {
-                val r = MediaMetadataRetriever()
-                r.setDataSource(context, contentUri)
-                val comp = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_COMPOSER)
-                r.release()
-                comp
-            }.getOrNull()
-            // If composer exists and differs from track artist, artist is likely the vocalist/singer
-            if (!composer.isNullOrBlank() && !artist.isNullOrBlank() && !composer.equals(artist, ignoreCase = true)) {
-                singer = artist
-                artist = composer
-            }
-        }
+
+        val resolvedMetaSource = sourceMarkers.takeIf { it.isNotEmpty() }?.joinToString("+")
+        val resolvedFileSource = fileName.takeIf { it.isNotBlank() }
 
         ExtractedAudioMetadata(
             title = title ?: fileName.substringBeforeLast('.'),
@@ -181,7 +243,15 @@ class AudioMetadataEngine(private val context: Context) {
             durationMs = durationMs,
             artworkLocalPath = cachedArtPath,
             sidecarLrc = sidecarLrc,
-            audioSignature = audioSignature
+            audioSignature = audioSignature,
+            albumArtist = albumArtist,
+            composer = composer,
+            grouping = grouping,
+            trackNumberTag = trackNumberTag,
+            discNumberTag = discNumberTag,
+            customTags = customTags,
+            metadataSource = resolvedMetaSource,
+            filenameSource = resolvedFileSource
         )
     }
 

@@ -84,14 +84,79 @@ data class TrackEntity(
     val addedAt: Long = System.currentTimeMillis(),
     val playCount: Int = 0,
     val lastPlayedAt: Long = 0L,
-    val totalListeningMs: Long = 0L
+    val totalListeningMs: Long = 0L,
+    val versionTag: String? = null,
+    val featuredArtists: String = "",
+    val composer: String = "",
+    val albumArtist: String = "",
+    val grouping: String = "",
+    val trackNumberTag: Int? = null,
+    val discNumberTag: Int? = null,
+    val metadataSource: String = "",
+    val filenameSource: String = "",
+    val manualOverrideFields: String = "",
+    val rejectedSourcesJson: String = "",
+    val resolvedFieldSourcesJson: String = ""
 )
+
+fun TrackEntity.lockedManualFields(): Set<com.example.domain.model.ManualLockField> {
+    if (manualOverrideFields.isBlank()) return emptySet()
+    return manualOverrideFields.split(',')
+        .mapNotNull { token ->
+            runCatching { com.example.domain.model.ManualLockField.valueOf(token.trim()) }.getOrNull()
+        }
+        .toSet()
+}
+
+fun TrackEntity.withLockedManualFields(fields: Set<com.example.domain.model.ManualLockField>): TrackEntity {
+    val merged = (lockedManualFields() + fields)
+        .map { it.name }
+        .sorted()
+        .joinToString(",")
+    return copy(manualOverrideFields = merged)
+}
+
+fun TrackEntity.withLockedManualFields(vararg fields: com.example.domain.model.ManualLockField): TrackEntity =
+    withLockedManualFields(fields.toSet())
 
 fun TrackEntity.computeCompleteness(): IdentificationCompleteness = IdentificationCompleteness(
     hasArtwork = !artworkLocalPath.isNullOrBlank() || !artworkRemoteUrl.isNullOrBlank(),
     hasArtist = artist.isNotBlank(),
     hasValidatedType = modeValidated,
     hasLyrics = !syncedLyricsLrc.isNullOrBlank() && SyncedLyricsCodec.hasValidSyncedTimecodes(syncedLyricsLrc)
+)
+
+@Entity(tableName = "maintenance_checkpoints")
+data class MaintenanceCheckpointEntity(
+    @PrimaryKey val id: Long = 1L,
+    val activePhase: String = com.example.domain.model.MaintenancePhase.IDLE.name,
+    val phaseCursor: Long = 0L,
+    val totalItemsInPhase: Int = 0,
+    val processedInRun: Int = 0,
+    val cycleId: Long = 0L,
+    val statusMessage: String = "Aucune maintenance exécutée",
+    val cachedDuplicatesJson: String = "",
+    val cachedProbableDuplicatesJson: String = "",
+    val lastUpdatedAt: Long = 0L,
+    val lastCompletedAt: Long = 0L
+)
+
+@Entity(
+    tableName = "internal_conflict_audit",
+    indices = [
+        Index(value = ["detectedAt"]),
+        Index(value = ["trackerType"])
+    ]
+)
+data class InternalConflictAuditEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val trackerType: String,
+    val entityKey: String,
+    val detailsSummary: String,
+    val confidencePercent: Int,
+    val actionTaken: String,
+    val trackId: Long? = null,
+    val detectedAt: Long = System.currentTimeMillis()
 )
 
 @Entity(tableName = "folder_rules")

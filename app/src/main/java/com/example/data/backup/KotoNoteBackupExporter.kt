@@ -63,7 +63,7 @@ class KotoNoteBackupExporter(
         val rootJson = JSONObject().apply {
             put("app", "KotoNote")
             put("exportedAtIso", SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssZ", Locale.US).format(Date()))
-            put("databaseVersion", 7)
+            put("databaseVersion", 9)
             put(
                 "tracks",
                 JSONArray().apply {
@@ -100,6 +100,18 @@ class KotoNoteBackupExporter(
                                 put("animeThemeNumber", t.animeThemeNumber)
                                 put("ostWorkTitle", t.ostWorkTitle)
                                 put("ostWorkType", t.ostWorkType)
+                                put("versionTag", t.versionTag)
+                                put("featuredArtists", t.featuredArtists)
+                                put("composer", t.composer)
+                                put("albumArtist", t.albumArtist)
+                                put("grouping", t.grouping)
+                                put("trackNumberTag", t.trackNumberTag)
+                                put("discNumberTag", t.discNumberTag)
+                                put("metadataSource", t.metadataSource)
+                                put("filenameSource", t.filenameSource)
+                                put("manualOverrideFields", t.manualOverrideFields)
+                                put("rejectedSourcesJson", t.rejectedSourcesJson)
+                                put("resolvedFieldSourcesJson", t.resolvedFieldSourcesJson)
                                 put("artworkLocalPath", t.artworkLocalPath)
                                 put("artworkRemoteUrl", t.artworkRemoteUrl)
                                 put("hasSyncedLyrics", SyncedLyricsCodec.hasValidSyncedTimecodes(t.syncedLyricsLrc))

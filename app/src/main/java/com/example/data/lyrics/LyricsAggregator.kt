@@ -1,5 +1,6 @@
 package com.example.data.lyrics
 
+import com.example.data.recognition.SourceRotationCodec
 import com.example.data.remote.LiriQoResponse
 import com.example.data.remote.NetworkModule
 import com.example.domain.model.LrcLine
@@ -11,10 +12,12 @@ import kotlin.math.abs
 
 data class AggregatedLyricsResult(
     val syncedLrc: String? = null,
-    val discoveredArtist: String? = null
+    val discoveredArtist: String? = null,
+    val providerSourceId: String? = null
 )
 
 internal data class SyncedLyricsCandidate(
+    val providerSourceId: String = "",
     val sourceWeight: Int,
     val syncedLrc: String,
     val parsedLines: List<LrcLine>,
@@ -26,8 +29,8 @@ internal data class SyncedLyricsCandidate(
 )
 
 /**
- * Agrégateur interne multi-sources (LiriQo, LRCLIB, lyrics.ovh) avec croisement
- * et classement par fiabilité. Aucun détail technique ni texte brut sans timecodes n'est accepté.
+ * Agrégateur interne multi-sources avec croisement et classement par fiabilité.
+ * Aucun détail technique ni texte brut sans timecodes n'est accepté.
  */
 object LyricsAggregator {
 
@@ -36,28 +39,36 @@ object LyricsAggregator {
         artist: String,
         durationMs: Long,
         titleMatchesFn: (String, String) -> Boolean,
-        artistMatchesFn: (String, String) -> Boolean
+        artistMatchesFn: (String, String) -> Boolean,
+        excludedSources: Set<String> = emptySet()
     ): AggregatedLyricsResult = coroutineScope {
         val variants = titleVariants.map { it.trim() }.filter { it.isNotBlank() }.distinct()
         if (variants.isEmpty()) return@coroutineScope AggregatedLyricsResult()
 
+        val excluded = excludedSources.map { it.uppercase() }.toSet()
         val candidates = mutableListOf<SyncedLyricsCandidate>()
         val durationSec = (durationMs / 1000L).toInt().takeIf { it > 0 }
 
         for (title in variants) {
-            val lrclibDeferred = async {
-                fetchFromLrclib(title, artist, durationMs, durationSec, titleMatchesFn, artistMatchesFn)
-            }
-            val liriQoDeferred = async {
-                fetchFromLiriQo(title, artist, durationSec)
-            }
-            val ovhDeferred = async {
-                fetchFromLyricsOvhIfSynced(title, artist)
-            }
+            val lrclibDeferred = if (SourceRotationCodec.Sources.LRCLIB !in excluded) {
+                async {
+                    fetchFromLrclib(title, artist, durationMs, durationSec, titleMatchesFn, artistMatchesFn)
+                }
+            } else null
+            val liriQoDeferred = if (SourceRotationCodec.Sources.LIRIQUO !in excluded) {
+                async {
+                    fetchFromLiriQo(title, artist, durationSec)
+                }
+            } else null
+            val ovhDeferred = if (SourceRotationCodec.Sources.LYRICS_OVH !in excluded) {
+                async {
+                    fetchFromLyricsOvhIfSynced(title, artist)
+                }
+            } else null
 
-            candidates += lrclibDeferred.await()
-            liriQoDeferred.await()?.let { candidates += it }
-            ovhDeferred.await()?.let { candidates += it }
+            lrclibDeferred?.await()?.let { candidates += it }
+            liriQoDeferred?.await()?.let { candidates += it }
+            ovhDeferred?.await()?.let { candidates += it }
 
             val bestSoFar = selectHighestTrustCandidate(candidates)
             if (bestSoFar != null && bestSoFar.hasWordTimings && bestSoFar.titleMatched && bestSoFar.artistMatched) {
@@ -70,7 +81,8 @@ object LyricsAggregator {
 
         AggregatedLyricsResult(
             syncedLrc = best.syncedLrc,
-            discoveredArtist = best.discoveredArtist
+            discoveredArtist = best.discoveredArtist,
+            providerSourceId = best.providerSourceId
         )
     }
 
@@ -123,6 +135,7 @@ object LyricsAggregator {
                     line.words.size > 1 && line.words.zipWithNext().any { (w1, w2) -> w2.startMs > w1.startMs }
                 }
                 return SyncedLyricsCandidate(
+                    providerSourceId = SourceRotationCodec.Sources.LIRIQUO,
                     sourceWeight = 45,
                     syncedLrc = lrcFromJson,
                     parsedLines = parsed,
@@ -151,6 +164,7 @@ object LyricsAggregator {
                 line.words.size > 1 && line.words.zipWithNext().any { (w1, w2) -> w2.startMs > w1.startMs }
             }
             return SyncedLyricsCandidate(
+                providerSourceId = SourceRotationCodec.Sources.LIRIQUO,
                 sourceWeight = 42,
                 syncedLrc = normalized,
                 parsedLines = parsed,
@@ -222,6 +236,7 @@ object LyricsAggregator {
                     if (!norm.isNullOrBlank()) {
                         val parsed = SyncedLyricsCodec.parse(norm)
                         out += SyncedLyricsCandidate(
+                            providerSourceId = SourceRotationCodec.Sources.LRCLIB,
                             sourceWeight = 40,
                             syncedLrc = norm,
                             parsedLines = parsed,
@@ -255,6 +270,7 @@ object LyricsAggregator {
                             if (abs(durationMs - itemDurMs) <= 6_000L) 14 else 4
                         } else 6
                         out += SyncedLyricsCandidate(
+                            providerSourceId = SourceRotationCodec.Sources.LRCLIB,
                             sourceWeight = 36,
                             syncedLrc = norm,
                             parsedLines = parsed,
@@ -304,6 +320,7 @@ object LyricsAggregator {
         val parsed = SyncedLyricsCodec.parse(normalized)
         if (parsed.isEmpty()) return null
         return SyncedLyricsCandidate(
+            providerSourceId = SourceRotationCodec.Sources.LYRICS_OVH,
             sourceWeight = 28,
             syncedLrc = normalized,
             parsedLines = parsed,

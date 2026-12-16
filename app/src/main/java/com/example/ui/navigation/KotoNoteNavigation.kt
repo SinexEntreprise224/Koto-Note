@@ -92,10 +92,11 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
-import com.example.data.local.computeCompleteness
+import com.example.data.local.TrackEntity
 import com.example.domain.model.AnimeThemeType
 import com.example.domain.model.CatalogOwnerType
 import com.example.domain.model.WorkCategory
+import com.example.player.PlaybackProgressState
 import com.example.ui.components.MiniPlayerBar
 import com.example.ui.components.TrackCoverArt
 import com.example.ui.screens.DuplicatesScreen
@@ -112,6 +113,7 @@ import com.example.ui.theme.StudioCyan
 import com.example.ui.theme.VinylAmber
 import com.example.ui.viewmodel.GlobalSearchResults
 import com.example.ui.viewmodel.KotoNoteViewModel
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 
@@ -151,49 +153,15 @@ fun KotoNoteAppScaffold(
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
 
-    val allTracks by viewModel.allTracks.collectAsStateWithLifecycle()
-    val filteredTracks by viewModel.filteredTracks.collectAsStateWithLifecycle()
-    val animePlaylists by viewModel.animePlaylists.collectAsStateWithLifecycle()
-    val seriesPlaylists by viewModel.seriesPlaylists.collectAsStateWithLifecycle()
-    val filmPlaylists by viewModel.filmPlaylists.collectAsStateWithLifecycle()
-    val artistPlaylists by viewModel.artistPlaylists.collectAsStateWithLifecycle()
-    val personalPlaylists by viewModel.personalPlaylists.collectAsStateWithLifecycle()
-    val smartPlaylists by viewModel.smartPlaylists.collectAsStateWithLifecycle()
-    val listeningStats by viewModel.listeningStats.collectAsStateWithLifecycle()
-    val excludedTracks by viewModel.excludedTracks.collectAsStateWithLifecycle()
-    val probableArtistDuplicates by viewModel.probableArtistDuplicates.collectAsStateWithLifecycle()
-    val probableWorkDuplicates by viewModel.probableWorkDuplicates.collectAsStateWithLifecycle()
-    val allProbableDuplicates by viewModel.allProbableEntityDuplicates.collectAsStateWithLifecycle()
-    val favoriteTrackIds by viewModel.favoriteTrackIds.collectAsStateWithLifecycle()
-    val queueItems by viewModel.queueItems.collectAsStateWithLifecycle()
-    val folderRules by viewModel.folderRules.collectAsStateWithLifecycle()
-    val analysisLogs by viewModel.analysisLogs.collectAsStateWithLifecycle()
-    val sleepConfig by viewModel.sleepConfig.collectAsStateWithLifecycle()
     val playback by viewModel.playbackState.collectAsStateWithLifecycle()
-    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
-    val isScanning by viewModel.isScanning.collectAsStateWithLifecycle()
+    val reviewCount by viewModel.reviewCount.collectAsStateWithLifecycle()
+    val queueSize by viewModel.queueSize.collectAsStateWithLifecycle()
     val isExportingBackup by viewModel.isExportingBackup.collectAsStateWithLifecycle()
     val isImportingBackup by viewModel.isImportingBackup.collectAsStateWithLifecycle()
     var showConfirmImportZipDialog by remember { mutableStateOf(false) }
-    val identifyingIds by viewModel.identifyingTrackIds.collectAsStateWithLifecycle()
-    val autoResearchActive by viewModel.autoResearchActive.collectAsStateWithLifecycle()
-    val profileResearchActive by viewModel.profileResearchActive.collectAsStateWithLifecycle()
-    val searchingProfileKeys by viewModel.searchingProfileKeys.collectAsStateWithLifecycle()
-    val duplicateGroups by viewModel.duplicateGroups.collectAsStateWithLifecycle()
-    val isAnalyzingDuplicates by viewModel.isAnalyzingDuplicates.collectAsStateWithLifecycle()
     val statusBanner by viewModel.statusBanner.collectAsStateWithLifecycle()
-    val persistedUiState by viewModel.persistedUiState.collectAsStateWithLifecycle()
-    val globalSearchQuery by viewModel.globalSearchQuery.collectAsStateWithLifecycle()
-    val globalSearchResults by viewModel.globalSearchResults.collectAsStateWithLifecycle()
-    val selectedWorkDetailKey by viewModel.selectedWorkDetailKey.collectAsStateWithLifecycle()
-    val selectedArtistDetailKey by viewModel.selectedArtistDetailKey.collectAsStateWithLifecycle()
     val navigateToLibrarySignal by viewModel.navigateToLibrarySignal.collectAsStateWithLifecycle()
-    val syncingCatalogKeys by viewModel.syncingCatalogKeys.collectAsStateWithLifecycle()
     var showGlobalSearchDialog by remember { mutableStateOf(false) }
-
-    val reviewCount = remember(allTracks) {
-        allTracks.count { !it.computeCompleteness().isComplete }
-    }
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -296,8 +264,8 @@ fun KotoNoteAppScaffold(
                             item.route is IdentificationRoute && reviewCount > 0 -> {
                                 { Badge { Text(reviewCount.toString()) } }
                             }
-                            item.route is QueueRoute && queueItems.isNotEmpty() -> {
-                                { Badge { Text(queueItems.size.toString()) } }
+                            item.route is QueueRoute && queueSize > 0 -> {
+                                { Badge { Text(queueSize.toString()) } }
                             }
                             else -> null
                         },
@@ -418,16 +386,21 @@ fun KotoNoteAppScaffold(
                     if (!isPlayerFullScreen) {
                         Column(modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBars)) {
                             playback.currentTrack?.let { current ->
-                                MiniPlayerBar(
+                                MiniPlayerSection(
                                     track = current,
                                     isPlaying = playback.isPlaying,
-                                    positionMs = playback.positionMs,
-                                    durationMs = playback.durationMs,
+                                    shuffleEnabled = playback.shuffleEnabled,
+                                    repeatMode = playback.repeatMode,
+                                    progressFlow = viewModel.playbackProgressState,
                                     onOpenPlayer = { navController.navigate(PlayerRoute) },
                                     onTogglePlayPause = { viewModel.playerController.togglePlayPause() },
                                     onSkipNext = { viewModel.playerController.skipNext() },
                                     onOpenQueue = { navController.navigate(QueueRoute) { launchSingleTop = true } },
-                                    onSkipPrevious = { viewModel.playerController.skipPrevious() }
+                                    onSkipPrevious = { viewModel.playerController.skipPrevious() },
+                                    onSeekBack10s = { viewModel.playerController.seekBack10s() },
+                                    onSeekForward10s = { viewModel.playerController.seekForward10s() },
+                                    onToggleShuffle = { viewModel.playerController.toggleShuffle() },
+                                    onCycleRepeat = { viewModel.playerController.cycleRepeatMode() }
                                 )
                             }
                         }
@@ -451,6 +424,29 @@ fun KotoNoteAppScaffold(
                             modifier = Modifier.weight(1f)
                         ) {
                             composable<LibraryRoute> {
+                                val allTracks by viewModel.allTracks.collectAsStateWithLifecycle()
+                                val filteredTracks by viewModel.filteredTracks.collectAsStateWithLifecycle()
+                                val librarySortedTracks by viewModel.librarySortedTracks.collectAsStateWithLifecycle()
+                                val libraryFolderGroups by viewModel.libraryFolderGroups.collectAsStateWithLifecycle()
+                                val animePlaylists by viewModel.animePlaylists.collectAsStateWithLifecycle()
+                                val seriesPlaylists by viewModel.seriesPlaylists.collectAsStateWithLifecycle()
+                                val filmPlaylists by viewModel.filmPlaylists.collectAsStateWithLifecycle()
+                                val artistPlaylists by viewModel.artistPlaylists.collectAsStateWithLifecycle()
+                                val personalPlaylists by viewModel.personalPlaylists.collectAsStateWithLifecycle()
+                                val personalPlaylistTrackCounts by viewModel.personalPlaylistTrackCounts.collectAsStateWithLifecycle()
+                                val smartPlaylists by viewModel.smartPlaylists.collectAsStateWithLifecycle()
+                                val probableArtistDuplicates by viewModel.probableArtistDuplicates.collectAsStateWithLifecycle()
+                                val probableWorkDuplicates by viewModel.probableWorkDuplicates.collectAsStateWithLifecycle()
+                                val favoriteTrackIds by viewModel.favoriteTrackIds.collectAsStateWithLifecycle()
+                                val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
+                                val isScanning by viewModel.isScanning.collectAsStateWithLifecycle()
+                                val profileResearchActive by viewModel.profileResearchActive.collectAsStateWithLifecycle()
+                                val searchingProfileKeys by viewModel.searchingProfileKeys.collectAsStateWithLifecycle()
+                                val persistedUiState by viewModel.persistedUiState.collectAsStateWithLifecycle()
+                                val selectedWorkDetailKey by viewModel.selectedWorkDetailKey.collectAsStateWithLifecycle()
+                                val selectedArtistDetailKey by viewModel.selectedArtistDetailKey.collectAsStateWithLifecycle()
+                                val syncingCatalogKeys by viewModel.syncingCatalogKeys.collectAsStateWithLifecycle()
+
                                 LibraryScreen(
                                     tracks = filteredTracks,
                                     allLibraryTracks = allTracks,
@@ -472,7 +468,7 @@ fun KotoNoteAppScaffold(
                                     onUpdateTrackLocalArtwork = viewModel::updateTrackLocalArtwork,
                                     onRequestAudioPermission = onRequestAudioPermission,
                                     onSearchChange = viewModel::setSearchQuery,
-                                    onScanNow = { viewModel.scanLibrary(enrich = true, silent = true) },
+                                    onScanNow = { viewModel.scanLibrary(enrich = false, silent = false) },
                                     onPlayFromIndex = { list, index ->
                                         viewModel.playTracksAndSyncQueue(list, index)
                                     },
@@ -563,12 +559,21 @@ fun KotoNoteAppScaffold(
                                         }
                                     },
                                     savedScrollPositions = persistedUiState.scrollPositions,
-                                    onSaveScroll = viewModel::saveScrollPosition
+                                    onSaveScroll = viewModel::saveScrollPosition,
+                                    personalPlaylistTrackCounts = personalPlaylistTrackCounts,
+                                    onPlayAllPersonalPlaylists = viewModel::playAllPersonalPlaylists,
+                                    precomputedSortedTracks = librarySortedTracks,
+                                    precomputedFolderGroups = libraryFolderGroups
                                 )
                             }
 
                             composable<IdentificationRoute> { entry ->
                                 val args = entry.toRoute<IdentificationRoute>()
+                                val allTracks by viewModel.allTracks.collectAsStateWithLifecycle()
+                                val artistPlaylists by viewModel.artistPlaylists.collectAsStateWithLifecycle()
+                                val identifyingIds by viewModel.identifyingTrackIds.collectAsStateWithLifecycle()
+                                val autoResearchActive by viewModel.autoResearchActive.collectAsStateWithLifecycle()
+                                val persistedUiState by viewModel.persistedUiState.collectAsStateWithLifecycle()
                                 val existingArtistNames = remember(artistPlaylists) {
                                     artistPlaylists.map { it.artistName }
                                 }
@@ -606,8 +611,11 @@ fun KotoNoteAppScaffold(
                             }
 
                             composable<PlayerRoute> {
+                                val favoriteTrackIds by viewModel.favoriteTrackIds.collectAsStateWithLifecycle()
+                                val persistedUiState by viewModel.persistedUiState.collectAsStateWithLifecycle()
                                 PlayerScreen(
                                     playback = playback,
+                                    progressFlow = viewModel.playbackProgressState,
                                     isFavorite = playback.currentTrack?.id in favoriteTrackIds,
                                     selectedTab = persistedUiState.playerSelectedTab,
                                     onSelectTab = viewModel::setPlayerSelectedTab,
@@ -619,6 +627,8 @@ fun KotoNoteAppScaffold(
                                     onBack = { navController.popBackStack() },
                                     onTogglePlayPause = { viewModel.playerController.togglePlayPause() },
                                     onSeekTo = { viewModel.playerController.seekTo(it) },
+                                    onSeekBack10s = { viewModel.playerController.seekBack10s() },
+                                    onSeekForward10s = { viewModel.playerController.seekForward10s() },
                                     onSkipNext = { viewModel.playerController.skipNext() },
                                     onSkipPrevious = { viewModel.playerController.skipPrevious() },
                                     onToggleShuffle = { viewModel.playerController.toggleShuffle() },
@@ -647,6 +657,8 @@ fun KotoNoteAppScaffold(
                             }
 
                             composable<QueueRoute> {
+                                val queueItems by viewModel.queueItems.collectAsStateWithLifecycle()
+                                val persistedUiState by viewModel.persistedUiState.collectAsStateWithLifecycle()
                                 QueueScreen(
                                     queueItems = queueItems,
                                     currentTrackId = playback.currentTrack?.id,
@@ -663,6 +675,10 @@ fun KotoNoteAppScaffold(
                             }
 
                             composable<DuplicatesRoute> {
+                                val duplicateGroups by viewModel.duplicateGroups.collectAsStateWithLifecycle()
+                                val allProbableDuplicates by viewModel.allProbableEntityDuplicates.collectAsStateWithLifecycle()
+                                val isAnalyzingDuplicates by viewModel.isAnalyzingDuplicates.collectAsStateWithLifecycle()
+                                val persistedUiState by viewModel.persistedUiState.collectAsStateWithLifecycle()
                                 DuplicatesScreen(
                                     groups = duplicateGroups,
                                     probableArtistDuplicates = allProbableDuplicates,
@@ -683,6 +699,11 @@ fun KotoNoteAppScaffold(
                             }
 
                             composable<SourcesRoute> {
+                                val allTracks by viewModel.allTracks.collectAsStateWithLifecycle()
+                                val folderRules by viewModel.folderRules.collectAsStateWithLifecycle()
+                                val excludedTracks by viewModel.excludedTracks.collectAsStateWithLifecycle()
+                                val analysisLogs by viewModel.analysisLogs.collectAsStateWithLifecycle()
+                                val persistedUiState by viewModel.persistedUiState.collectAsStateWithLifecycle()
                                 SourcesScreen(
                                     tracks = allTracks,
                                     rules = folderRules,
@@ -701,6 +722,8 @@ fun KotoNoteAppScaffold(
                             }
 
                             composable<StatisticsRoute> {
+                                val listeningStats by viewModel.listeningStats.collectAsStateWithLifecycle()
+                                val persistedUiState by viewModel.persistedUiState.collectAsStateWithLifecycle()
                                 StatisticsScreen(
                                     stats = listeningStats,
                                     onPlayTracks = viewModel::playTracksAndSyncQueue,
@@ -719,6 +742,9 @@ fun KotoNoteAppScaffold(
                             }
 
                             composable<SettingsRoute> {
+                                val sleepConfig by viewModel.sleepConfig.collectAsStateWithLifecycle()
+                                val persistedUiState by viewModel.persistedUiState.collectAsStateWithLifecycle()
+                                val maintenanceStatus by viewModel.maintenanceStatus.collectAsStateWithLifecycle()
                                 SettingsScreen(
                                     sleepConfig = sleepConfig,
                                     lyricsAppearance = persistedUiState.lyricsAppearance,
@@ -737,7 +763,10 @@ fun KotoNoteAppScaffold(
                                         navController.navigate(StatisticsRoute) { launchSingleTop = true }
                                     },
                                     onRefreshWidget = viewModel::refreshWidget,
-                                    onResetListeningStats = viewModel::resetAllListeningStats
+                                    onResetListeningStats = viewModel::resetAllListeningStats,
+                                    maintenanceStatus = maintenanceStatus,
+                                    onUpdateMaintenanceGuards = viewModel::updateMaintenanceGuards,
+                                    onTriggerMaintenanceNowIfReady = viewModel::runNocturnalMaintenanceNowIfReady
                                 )
                             }
                         }
@@ -779,6 +808,8 @@ fun KotoNoteAppScaffold(
     }
 
     if (showGlobalSearchDialog) {
+        val globalSearchQuery by viewModel.globalSearchQuery.collectAsStateWithLifecycle()
+        val globalSearchResults by viewModel.globalSearchResults.collectAsStateWithLifecycle()
         GlobalSearchDialog(
             query = globalSearchQuery,
             results = globalSearchResults,
@@ -802,6 +833,43 @@ fun KotoNoteAppScaffold(
             onDismiss = { showGlobalSearchDialog = false }
         )
     }
+}
+
+@Composable
+private fun MiniPlayerSection(
+    track: TrackEntity,
+    isPlaying: Boolean,
+    shuffleEnabled: Boolean,
+    repeatMode: Int,
+    progressFlow: StateFlow<PlaybackProgressState>,
+    onOpenPlayer: () -> Unit,
+    onTogglePlayPause: () -> Unit,
+    onSkipNext: () -> Unit,
+    onOpenQueue: () -> Unit,
+    onSkipPrevious: () -> Unit,
+    onSeekBack10s: () -> Unit,
+    onSeekForward10s: () -> Unit,
+    onToggleShuffle: () -> Unit,
+    onCycleRepeat: () -> Unit
+) {
+    val progress by progressFlow.collectAsStateWithLifecycle()
+    MiniPlayerBar(
+        track = track,
+        isPlaying = isPlaying,
+        positionMs = progress.positionMs,
+        durationMs = progress.durationMs,
+        onOpenPlayer = onOpenPlayer,
+        onTogglePlayPause = onTogglePlayPause,
+        onSkipNext = onSkipNext,
+        onOpenQueue = onOpenQueue,
+        onSkipPrevious = onSkipPrevious,
+        shuffleEnabled = shuffleEnabled,
+        repeatMode = repeatMode,
+        onSeekBack10s = onSeekBack10s,
+        onSeekForward10s = onSeekForward10s,
+        onToggleShuffle = onToggleShuffle,
+        onCycleRepeat = onCycleRepeat
+    )
 }
 
 @Composable
@@ -1009,6 +1077,7 @@ private fun GlobalSearchDialog(
                                 val role = when (item.themeType) {
                                     AnimeThemeType.OPENING -> item.themeNumber?.let { "OP$it" } ?: "OP"
                                     AnimeThemeType.ENDING -> item.themeNumber?.let { "ED$it" } ?: "ED"
+                                    AnimeThemeType.INSERT_SONG -> "Insert"
                                     AnimeThemeType.OST -> "OST"
                                     null -> if (item.ownerType == CatalogOwnerType.ARTIST) "Titre" else "OST"
                                 }

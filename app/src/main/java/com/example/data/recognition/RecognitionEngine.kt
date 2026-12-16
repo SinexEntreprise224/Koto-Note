@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import com.example.data.local.TrackEntity
 import com.example.data.local.computeCompleteness
+import com.example.data.local.lockedManualFields
 import com.example.data.lyrics.FrenchTransliterator
 import com.example.data.lyrics.LyricsAggregator
 import com.example.data.lyrics.SyncedLyricsCodec
@@ -15,8 +16,12 @@ import com.example.domain.model.AnimeThemeType
 import com.example.domain.model.ConfidenceStatus
 import com.example.domain.model.IdentificationCompleteness
 import com.example.domain.model.IdentificationField
+import com.example.domain.model.ManualLockField
+import com.example.domain.model.MusicTypeV3
 import com.example.domain.model.RecognitionMode
+import com.example.domain.model.StructuredTrackAnalysis
 import com.example.domain.model.VideoAvailabilityStatus
+import com.example.domain.model.WorkTypeV3
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
@@ -36,12 +41,14 @@ data class ParsedPathClues(
     val themeType: AnimeThemeType?,
     val themeNumber: Int?,
     val hasExplicitAnimeCue: Boolean,
-    val hasExplicitOstCue: Boolean
+    val hasExplicitOstCue: Boolean,
+    val structured: StructuredTrackAnalysis? = null
 )
 
 class RecognitionEngine(
     private val context: Context,
-    private val metadataEngine: AudioMetadataEngine
+    private val metadataEngine: AudioMetadataEngine,
+    private val registeredWorkNamesProvider: suspend () -> Set<String> = { emptySet() }
 ) {
     private val mbRateMutex = Mutex()
     private var lastMbRequestMs = 0L
@@ -65,80 +72,15 @@ class RecognitionEngine(
 
     fun parseClues(track: TrackEntity): ParsedPathClues {
         val rawBaseName = track.fileName.substringBeforeLast('.')
-        var cleaned = rawBaseName
-            .replace(Regex("\\[[^]]*]"), " ")
-            .replace(
-                Regex(
-                    "\\((official|audio|video|hd|hq|flac|320kbps|128kbps|lyrics|mv|clip|tv\\s*size|full|nightcore|remaster(ed)?)\\)",
-                    RegexOption.IGNORE_CASE
-                ),
-                " "
-            )
-            .replace("_", " ")
-            .replace(Regex("^\\d{1,3}\\s*[-.]\\s*"), "")
-            .replace(Regex("\\s+"), " ")
-            .trim()
-
-        val combinedPath = "${track.folderPath} $rawBaseName ${track.genre}".lowercase()
-        val hasOstCue = Regex("\\b(ost|soundtrack|score|bande originale|bgm|original score)\\b")
-            .containsMatchIn(combinedPath)
-
-        val opEdRegex = Regex(
-            "\\b(?:(op|opening)\\s*#?(\\d{1,2})?|(ed|ending)\\s*#?(\\d{1,2})?)\\b",
-            RegexOption.IGNORE_CASE
-        )
-        val match = opEdRegex.find("${track.folderPath} $rawBaseName")
-        var themeType: AnimeThemeType? = track.animeThemeType
-        var themeNumber: Int? = track.animeThemeNumber
-        val hasAnimeCue = track.animeTitle?.isNotBlank() == true ||
-            match != null ||
-            Regex("\\b(anime|animethemes|crunchyroll)\\b").containsMatchIn(combinedPath)
-
-        if (match != null) {
-            val isOp = match.groupValues[1].isNotBlank()
-            val num = (match.groupValues[2].ifBlank { match.groupValues[4] }).toIntOrNull()
-            if (themeType == null) {
-                themeType = if (isOp) AnimeThemeType.OPENING else AnimeThemeType.ENDING
-            }
-            if (themeNumber == null && num != null) themeNumber = num
-            cleaned = cleaned.replace(opEdRegex, " ").replace(Regex("\\s+"), " ").trim()
-        }
-
-        val singerCandidate: String? = null
-        val featRegex = Regex("(?:feat\\.?|ft\\.?|avec|cv\\.?)\\s+([^()\\[\\]-]+)", RegexOption.IGNORE_CASE)
-        var artistCandidate = track.artist
-            .takeIf { it.isNotBlank() && !it.equals("unknown", true) && !it.equals("<unknown>", true) }
-        featRegex.find(cleaned)?.let { fm ->
-            if (artistCandidate == null) {
-                artistCandidate = fm.groupValues[1].trim()
-            }
-            cleaned = cleaned.replace(fm.value, " ").replace(Regex("\\s+"), " ").trim()
-        }
-
-        var titleCandidate = track.title.takeIf {
-            it.isNotBlank() &&
-                !it.equals(rawBaseName, ignoreCase = true) &&
-                !it.equals("unknown", true)
-        } ?: cleaned
-
-        if (cleaned.contains(" - ")) {
-            val parts = cleaned.split(" - ", limit = 2)
-            if (parts.size == 2) {
-                val left = parts[0].trim()
-                val right = parts[1].trim()
-                if (artistCandidate == null && left.isNotBlank()) artistCandidate = left
-                if (titleCandidate == cleaned && right.isNotBlank()) titleCandidate = right
-            }
-        }
+        val structured = V3TrackParsingEngine.analyzeTrack(track)
 
         val folderSegments = track.folderPath
             .split('/', '\\')
             .map { it.trim() }
             .filter { it.isNotBlank() }
         val nonGenericFolder = folderSegments.lastOrNull { it.lowercase() !in genericFolderNames }
-
-        // Discard any previously saved animeTitle / ostWorkTitle that actually came from a folder name
         val folderNamesLower = folderSegments.map { it.lowercase() }.toSet()
+
         val verifiedAnime = track.animeTitle?.takeIf { title ->
             title.isNotBlank() &&
                 (track.confidenceStatus == ConfidenceStatus.CONFIRMED_USER ||
@@ -150,33 +92,69 @@ class RecognitionEngine(
                     (title.lowercase() !in folderNamesLower && title.lowercase() !in genericFolderNames))
         }
 
-        val variants = buildTitleVariants(titleCandidate.ifBlank { rawBaseName }, cleaned)
+        val themeTypeFromV3 = when (structured.musicType) {
+            MusicTypeV3.OP -> AnimeThemeType.OPENING
+            MusicTypeV3.ED -> AnimeThemeType.ENDING
+            MusicTypeV3.INSERT_SONG -> AnimeThemeType.INSERT_SONG
+            MusicTypeV3.OST -> AnimeThemeType.OST
+            MusicTypeV3.STANDARD -> null
+        }
+        val themeNumFromV3 = when (structured.musicType) {
+            MusicTypeV3.OP -> structured.openingNumber
+            MusicTypeV3.ED -> structured.endingNumber
+            else -> null
+        }
+
+        val resolvedThemeType = track.animeThemeType ?: themeTypeFromV3
+        val resolvedThemeNum = track.animeThemeNumber ?: themeNumFromV3
+        val hasAnimeCue = structured.workType == WorkTypeV3.ANIME ||
+            track.animeTitle?.isNotBlank() == true ||
+            resolvedThemeType == AnimeThemeType.OPENING ||
+            resolvedThemeType == AnimeThemeType.ENDING ||
+            resolvedThemeType == AnimeThemeType.INSERT_SONG
+        val hasOstCue = !hasAnimeCue && (
+            structured.workType == WorkTypeV3.FILM ||
+                structured.workType == WorkTypeV3.SERIES ||
+                structured.musicType == MusicTypeV3.OST
+            )
+
+        val primaryTitle = track.title.takeIf {
+            it.isNotBlank() &&
+                !it.equals(rawBaseName, ignoreCase = true) &&
+                !it.equals("unknown", true)
+        } ?: structured.title
+        val artistCandidate = track.artist.takeIf {
+            it.isNotBlank() && !it.equals("unknown", true) && !it.equals("<unknown>", true)
+        } ?: structured.artist
+
+        val variants = buildTitleVariants(primaryTitle.ifBlank { rawBaseName }, structured.title)
         return ParsedPathClues(
             titleCandidate = variants.first(),
             cleanTitleVariants = variants,
             artistCandidate = artistCandidate,
-            singerCandidate = singerCandidate,
-            verifiedWorkTitle = verifiedAnime ?: verifiedOst,
+            singerCandidate = null,
+            verifiedWorkTitle = verifiedAnime ?: verifiedOst ?: structured.workTitle,
             folderSearchHint = nonGenericFolder,
-            themeType = themeType,
-            themeNumber = themeNumber,
+            themeType = resolvedThemeType,
+            themeNumber = resolvedThemeNum,
             hasExplicitAnimeCue = hasAnimeCue,
-            hasExplicitOstCue = hasOstCue
+            hasExplicitOstCue = hasOstCue,
+            structured = structured
         )
     }
 
-    private fun buildTitleVariants(primary: String, cleanedFileName: String): List<String> {
+    private fun buildTitleVariants(primary: String, v3Clean: String): List<String> {
         val list = linkedSetOf<String>()
         fun addNormalized(raw: String) {
-            val v = raw
+            val v = V3NormalizationEngine.stripTechnicalAndPromoNoise(raw)
                 .replace(Regex("\\([^)]*\\)"), " ")
                 .replace(Regex("\\[[^]]*]"), " ")
                 .replace(Regex("\\s+"), " ")
                 .trim()
             if (v.length >= 2) list.add(v)
         }
+        addNormalized(v3Clean)
         addNormalized(primary)
-        addNormalized(cleanedFileName)
         primary.split('/', '~', '|').forEach { addNormalized(it) }
         if (list.isEmpty()) list.add(primary.ifBlank { "track" })
         return list.toList()
@@ -186,23 +164,64 @@ class RecognitionEngine(
         track: TrackEntity,
         modeOverride: RecognitionMode? = null
     ): TrackEntity = withContext(Dispatchers.IO) {
-        val clues = parseClues(track)
-        val attemptNum = track.researchAttempts + 1
+        val baseTrack = SourceRotationCodec.pruneExpiredRejections(track)
+        val registeredWorks = runCatching { registeredWorkNamesProvider() }.getOrDefault(emptySet())
+        val workCorpus = AnimeArtistExclusionTracker.buildCorpus(
+            workProfiles = emptyList(),
+            extraWorkNames = registeredWorks + listOfNotNull(baseTrack.animeTitle, baseTrack.ostWorkTitle)
+        )
+        val clues = parseClues(baseTrack)
+        val locks = baseTrack.lockedManualFields()
+        val structured = clues.structured
+        val attemptNum = baseTrack.researchAttempts + 1
 
         if (!isNetworkAvailable()) {
-            val resolvedMode = modeOverride ?: track.recognitionMode
+            val resolvedMode = when {
+                modeOverride != null -> modeOverride
+                ManualLockField.CATEGORY in locks || track.modeValidated -> track.recognitionMode
+                clues.hasExplicitAnimeCue -> RecognitionMode.ANIME
+                clues.hasExplicitOstCue -> RecognitionMode.OST
+                else -> track.recognitionMode
+            }
+            val safeWork = if (ManualLockField.WORK in locks) {
+                track.animeTitle ?: track.ostWorkTitle
+            } else {
+                clues.verifiedWorkTitle
+            }
+            val safeTitle = if (ManualLockField.TITLE in locks) track.title else clues.titleCandidate
+            val candidateArtist = if (ManualLockField.ARTIST in locks) track.artist else track.artist.ifBlank { clues.artistCandidate.orEmpty() }
+            val safeArtist = if (ManualLockField.ARTIST in locks) {
+                candidateArtist
+            } else {
+                sanitizeArtistCandidate(candidateArtist, workCorpus, safeWork)
+            }
+            val safeVersion = if (ManualLockField.VERSION in locks) track.versionTag else (track.versionTag ?: structured?.version)
+            val safeFeats = track.featuredArtists.ifBlank { structured?.featuredArtists?.joinToString(", ").orEmpty() }
+            val safeWorkTypeLabel = when (structured?.workType) {
+                WorkTypeV3.FILM -> "Film"
+                WorkTypeV3.SERIES -> "Série"
+                else -> track.ostWorkType
+            }
+            val safeThemeType = if (ManualLockField.CATEGORY in locks) track.animeThemeType else clues.themeType
+            val safeThemeNum = if (ManualLockField.THEME_NUMBER in locks) track.animeThemeNumber else clues.themeNumber
+
             val updatedOffline = track.copy(
                 recognitionMode = resolvedMode,
-                title = clues.titleCandidate,
-                artist = track.artist.ifBlank { clues.artistCandidate.orEmpty() },
+                title = safeTitle,
+                artist = safeArtist,
                 singer = "",
                 album = "",
                 year = null,
                 animeSeasonOrArc = null,
-                animeTitle = if (resolvedMode == RecognitionMode.ANIME) clues.verifiedWorkTitle else null,
-                ostWorkTitle = if (resolvedMode == RecognitionMode.OST) clues.verifiedWorkTitle else null,
-                animeThemeType = if (resolvedMode == RecognitionMode.ANIME) clues.themeType else track.animeThemeType,
-                animeThemeNumber = if (resolvedMode == RecognitionMode.ANIME) clues.themeNumber else track.animeThemeNumber,
+                animeTitle = if (resolvedMode == RecognitionMode.ANIME) safeWork else null,
+                ostWorkTitle = if (resolvedMode == RecognitionMode.OST) safeWork else null,
+                ostWorkType = if (resolvedMode == RecognitionMode.OST) safeWorkTypeLabel else track.ostWorkType,
+                animeThemeType = if (resolvedMode == RecognitionMode.ANIME) safeThemeType else if (resolvedMode == RecognitionMode.OST) AnimeThemeType.OST else null,
+                animeThemeNumber = if (resolvedMode == RecognitionMode.ANIME && safeThemeType != AnimeThemeType.OST && safeThemeType != AnimeThemeType.INSERT_SONG) safeThemeNum else null,
+                versionTag = safeVersion,
+                featuredArtists = safeFeats,
+                metadataSource = track.metadataSource.ifBlank { structured?.metadataSource.orEmpty() },
+                filenameSource = track.filenameSource.ifBlank { structured?.filenameSource.orEmpty() },
                 plainLyrics = null,
                 researchAttempts = attemptNum,
                 lastAnalyzedAt = System.currentTimeMillis()
@@ -222,19 +241,19 @@ class RecognitionEngine(
         if (modeOverride != null) {
             resolvedMode = modeOverride
             autoDetectedModeValidated = true
-        } else if (track.modeValidated) {
-            resolvedMode = track.recognitionMode
+        } else if (ManualLockField.CATEGORY in locks || baseTrack.modeValidated) {
+            resolvedMode = baseTrack.recognitionMode
             autoDetectedModeValidated = true
         } else {
-            val detected = detectTrueModeOnline(track, clues)
+            val detected = detectTrueModeOnline(baseTrack, clues)
             resolvedMode = detected.first
             autoDetectedModeValidated = detected.second
         }
 
         return@withContext when (resolvedMode) {
-            RecognitionMode.ANIME -> identifyAnimeTrack(track, clues, autoDetectedModeValidated, attemptNum)
-            RecognitionMode.CLASSIC_MUSIC -> identifyClassicMusicTrack(track, clues, autoDetectedModeValidated, attemptNum)
-            RecognitionMode.OST -> identifyOstTrack(track, clues, autoDetectedModeValidated, attemptNum)
+            RecognitionMode.ANIME -> identifyAnimeTrack(baseTrack, clues, autoDetectedModeValidated, attemptNum, workCorpus)
+            RecognitionMode.CLASSIC_MUSIC -> identifyClassicMusicTrack(baseTrack, clues, autoDetectedModeValidated, attemptNum, workCorpus)
+            RecognitionMode.OST -> identifyOstTrack(baseTrack, clues, autoDetectedModeValidated, attemptNum, workCorpus)
         }
     }
 
@@ -242,22 +261,34 @@ class RecognitionEngine(
         track: TrackEntity,
         field: IdentificationField
     ): TrackEntity = withContext(Dispatchers.IO) {
-        if (!isNetworkAvailable()) return@withContext track
-        val clues = parseClues(track)
-        val searchTitle = track.title.ifBlank { clues.titleCandidate }
-        val searchArtist = track.artist.ifBlank { clues.artistCandidate.orEmpty() }
-        val workHint = track.animeTitle ?: track.ostWorkTitle ?: clues.verifiedWorkTitle
+        val pruned = SourceRotationCodec.pruneExpiredRejections(track)
+        if (!isNetworkAvailable()) return@withContext pruned
 
-        var updated = track
+        val category = when (field) {
+            IdentificationField.LYRICS -> SourceFieldCategory.LYRICS
+            IdentificationField.ARTWORK -> SourceFieldCategory.ARTWORK
+            IdentificationField.ARTIST -> SourceFieldCategory.ARTIST
+            IdentificationField.TYPE -> SourceFieldCategory.METADATA
+        }
+        // Rotate away from the previous source that provided this field (automatically reset after 24h)
+        val rotatedTrack = SourceRotationCodec.withRejectedCurrentSource(pruned, category)
+        val excludedForCategory = SourceRotationCodec.activeRejectedSources(rotatedTrack, category)
+
+        val clues = parseClues(rotatedTrack)
+        val searchTitle = rotatedTrack.title.ifBlank { clues.titleCandidate }
+        val searchArtist = rotatedTrack.artist.ifBlank { clues.artistCandidate.orEmpty() }
+        val workHint = rotatedTrack.animeTitle ?: rotatedTrack.ostWorkTitle ?: clues.verifiedWorkTitle
+
+        var updated = rotatedTrack
         when (field) {
             IdentificationField.TYPE -> {
-                val (detectedMode, validated) = detectTrueModeOnline(track.copy(modeValidated = false), clues)
+                val (detectedMode, validated) = detectTrueModeOnline(rotatedTrack.copy(modeValidated = false), clues)
                 val full = when (detectedMode) {
-                    RecognitionMode.ANIME -> identifyAnimeTrack(track, clues, validated, track.researchAttempts + 1)
-                    RecognitionMode.OST -> identifyOstTrack(track, clues, validated, track.researchAttempts + 1)
-                    RecognitionMode.CLASSIC_MUSIC -> identifyClassicMusicTrack(track, clues, validated, track.researchAttempts + 1)
+                    RecognitionMode.ANIME -> identifyAnimeTrack(rotatedTrack, clues, validated, rotatedTrack.researchAttempts + 1)
+                    RecognitionMode.OST -> identifyOstTrack(rotatedTrack, clues, validated, rotatedTrack.researchAttempts + 1)
+                    RecognitionMode.CLASSIC_MUSIC -> identifyClassicMusicTrack(rotatedTrack, clues, validated, rotatedTrack.researchAttempts + 1)
                 }
-                updated = track.copy(
+                updated = rotatedTrack.copy(
                     recognitionMode = full.recognitionMode,
                     modeValidated = full.modeValidated,
                     animeTitle = full.animeTitle,
@@ -265,7 +296,8 @@ class RecognitionEngine(
                     animeThemeType = full.animeThemeType,
                     animeThemeNumber = full.animeThemeNumber,
                     ostWorkTitle = full.ostWorkTitle,
-                    ostWorkType = full.ostWorkType
+                    ostWorkType = full.ostWorkType,
+                    resolvedFieldSourcesJson = full.resolvedFieldSourcesJson
                 )
             }
             IdentificationField.ARTIST -> {
@@ -274,41 +306,61 @@ class RecognitionEngine(
                     artist = "",
                     singer = "",
                     album = workHint.orEmpty(),
-                    durationMs = track.durationMs,
+                    durationMs = rotatedTrack.durationMs,
                     needArtist = true,
                     needSinger = false,
                     needArtwork = false,
-                    needVideo = false
+                    needVideo = false,
+                    excludedSources = excludedForCategory
                 )
                 var newArtist = cross.artist?.takeIf { it.isNotBlank() }
-                if (newArtist.isNullOrBlank()) {
+                var artistSourceId = cross.artistSourceId
+                if (newArtist.isNullOrBlank() && SourceRotationCodec.Sources.ANIMETHEMES !in excludedForCategory) {
                     val atRes = runCatching {
                         NetworkModule.animeThemesApi.searchSong(searchTitle).songs
                             .firstOrNull { titleMatches(searchTitle, it.title.orEmpty()) }
                             ?.artists?.mapNotNull { it.name }?.joinToString(", ")
                     }.getOrNull()
-                    if (!atRes.isNullOrBlank()) newArtist = atRes
+                    if (!atRes.isNullOrBlank()) {
+                        newArtist = atRes
+                        artistSourceId = SourceRotationCodec.Sources.ANIMETHEMES
+                    }
                 }
-                if (!newArtist.isNullOrBlank()) {
-                    updated = track.copy(artist = newArtist)
+                val registeredWorks = runCatching { registeredWorkNamesProvider() }.getOrDefault(emptySet())
+                val workCorpus = AnimeArtistExclusionTracker.buildCorpus(
+                    workProfiles = emptyList(),
+                    extraWorkNames = registeredWorks + listOfNotNull(workHint)
+                )
+                val safeNewArtist = sanitizeArtistCandidate(newArtist.orEmpty(), workCorpus, workHint)
+                if (safeNewArtist.isNotBlank()) {
+                    updated = SourceRotationCodec.withResolvedSource(
+                        rotatedTrack.copy(artist = safeNewArtist),
+                        SourceFieldCategory.ARTIST,
+                        artistSourceId
+                    )
                 }
             }
             IdentificationField.ARTWORK -> {
                 var artUrl: String? = null
-                if (track.recognitionMode == RecognitionMode.ANIME && !track.animeTitle.isNullOrBlank()) {
-                    artUrl = runCatching {
-                        NetworkModule.jikanApi.searchAnime(track.animeTitle, limit = 3).data.firstOrNull()
-                            ?.images?.jpg?.let { it.largeImageUrl ?: it.imageUrl }
-                    }.getOrNull()
-                    if (artUrl.isNullOrBlank()) {
+                var artSourceId: String? = null
+                if (rotatedTrack.recognitionMode == RecognitionMode.ANIME && !rotatedTrack.animeTitle.isNullOrBlank()) {
+                    if (SourceRotationCodec.Sources.JIKAN !in excludedForCategory) {
                         artUrl = runCatching {
-                            NetworkModule.searchAniListAnime(track.animeTitle, perPage = 4)
+                            NetworkModule.jikanApi.searchAnime(rotatedTrack.animeTitle, limit = 3).data.firstOrNull()
+                                ?.images?.jpg?.let { it.largeImageUrl ?: it.imageUrl }
+                        }.getOrNull()
+                        if (!artUrl.isNullOrBlank()) artSourceId = SourceRotationCodec.Sources.JIKAN
+                    }
+                    if (artUrl.isNullOrBlank() && SourceRotationCodec.Sources.ANILIST !in excludedForCategory) {
+                        artUrl = runCatching {
+                            NetworkModule.searchAniListAnime(rotatedTrack.animeTitle, perPage = 4)
                                 .firstOrNull {
-                                    titleMatches(track.animeTitle, it.title?.romaji.orEmpty()) ||
-                                        titleMatches(track.animeTitle, it.title?.english.orEmpty())
+                                    titleMatches(rotatedTrack.animeTitle, it.title?.romaji.orEmpty()) ||
+                                        titleMatches(rotatedTrack.animeTitle, it.title?.english.orEmpty())
                                 }
                                 ?.coverImage?.let { it.extraLarge ?: it.large ?: it.medium }
                         }.getOrNull()
+                        if (!artUrl.isNullOrBlank()) artSourceId = SourceRotationCodec.Sources.ANILIST
                     }
                 }
                 if (artUrl.isNullOrBlank()) {
@@ -317,19 +369,25 @@ class RecognitionEngine(
                         artist = searchArtist,
                         singer = "",
                         album = workHint.orEmpty(),
-                        durationMs = track.durationMs,
+                        durationMs = rotatedTrack.durationMs,
                         needArtist = false,
                         needSinger = false,
                         needArtwork = true,
-                        needVideo = false
+                        needVideo = false,
+                        excludedSources = excludedForCategory
                     )
                     artUrl = cross.artworkUrl
+                    if (!artUrl.isNullOrBlank()) artSourceId = cross.artworkSourceId
                 }
                 if (!artUrl.isNullOrBlank()) {
-                    val cached = downloadAndCacheArt(artUrl, "field_art_${track.id}_${System.currentTimeMillis()}")
-                    updated = track.copy(
-                        artworkRemoteUrl = artUrl,
-                        artworkLocalPath = cached ?: track.artworkLocalPath
+                    val cached = downloadAndCacheArt(artUrl, "field_art_${rotatedTrack.id}_${System.currentTimeMillis()}")
+                    updated = SourceRotationCodec.withResolvedSource(
+                        rotatedTrack.copy(
+                            artworkRemoteUrl = artUrl,
+                            artworkLocalPath = cached ?: rotatedTrack.artworkLocalPath
+                        ),
+                        SourceFieldCategory.ARTWORK,
+                        artSourceId
                     )
                 }
             }
@@ -338,16 +396,21 @@ class RecognitionEngine(
                     titleVariants = listOf(searchTitle) + clues.cleanTitleVariants,
                     artist = searchArtist,
                     album = workHint,
-                    durationMs = track.durationMs
+                    durationMs = rotatedTrack.durationMs,
+                    excludedSources = excludedForCategory
                 )
                 val synced = lrc.syncedLrc
                     ?.takeIf { SyncedLyricsCodec.hasValidSyncedTimecodes(it) }
                     ?.let { FrenchTransliterator.transliterateLrc(it) }
                 if (!synced.isNullOrBlank()) {
-                    updated = track.copy(
-                        syncedLyricsLrc = synced,
-                        plainLyrics = null,
-                        lyricsSource = lrc.source ?: "Synchronisé"
+                    updated = SourceRotationCodec.withResolvedSource(
+                        rotatedTrack.copy(
+                            syncedLyricsLrc = synced,
+                            plainLyrics = null,
+                            lyricsSource = "Synchronisé"
+                        ),
+                        SourceFieldCategory.LYRICS,
+                        lrc.internalProviderId
                     )
                 }
             }
@@ -356,7 +419,7 @@ class RecognitionEngine(
         val comp = updated.computeCompleteness()
         val finalScore = computeCombinedScore(updated.confidenceScore.coerceAtLeast(30), comp)
         updated.copy(
-            researchAttempts = track.researchAttempts + 1,
+            researchAttempts = rotatedTrack.researchAttempts + 1,
             lastAnalyzedAt = System.currentTimeMillis(),
             confidenceScore = finalScore,
             confidenceStatus = finalizeConfidenceStatus(finalScore, comp),
@@ -404,10 +467,15 @@ class RecognitionEngine(
         track: TrackEntity,
         clues: ParsedPathClues,
         modeValidatedInitially: Boolean,
-        attemptNum: Int
+        attemptNum: Int,
+        workCorpus: AnimeArtistExclusionTracker.WorkForbiddenCorpus = AnimeArtistExclusionTracker.WorkForbiddenCorpus.EMPTY
     ): TrackEntity {
         var resolvedTitle = clues.titleCandidate
-        var resolvedArtist = track.artist.ifBlank { clues.artistCandidate.orEmpty() }
+        var resolvedArtist = sanitizeArtistCandidate(
+            track.artist.ifBlank { clues.artistCandidate.orEmpty() },
+            workCorpus,
+            track.animeTitle ?: clues.verifiedWorkTitle
+        )
         var resolvedSinger = track.singer.ifBlank { clues.singerCandidate.orEmpty() }
         // Respect user-configured anime/role/number so search is faster & personalized
         val userConfiguredAnime = track.animeTitle?.takeIf { it.isNotBlank() && (track.modeValidated || track.confidenceStatus == ConfidenceStatus.CONFIRMED_USER) }
@@ -422,48 +490,64 @@ class RecognitionEngine(
         var artworkUrl: String? = track.artworkRemoteUrl
         var artworkSpecific = track.artworkIsThemeSpecific
         var score = if (resolvedArtist.isNotBlank()) 25 else 15
+        val excludedArt = SourceRotationCodec.activeRejectedSources(track, SourceFieldCategory.ARTWORK)
+        val excludedArtist = SourceRotationCodec.activeRejectedSources(track, SourceFieldCategory.ARTIST)
+        val excludedMeta = SourceRotationCodec.activeRejectedSources(track, SourceFieldCategory.METADATA)
+        val excludedLyrics = SourceRotationCodec.activeRejectedSources(track, SourceFieldCategory.LYRICS)
+        var artSourceId = SourceRotationCodec.getResolvedSource(track, SourceFieldCategory.ARTWORK)
+        var artistSourceId = SourceRotationCodec.getResolvedSource(track, SourceFieldCategory.ARTIST)
+        var metaSourceId = SourceRotationCodec.getResolvedSource(track, SourceFieldCategory.METADATA)
 
         // FAST PERSONALIZED PATH: if user configured Anime (+ OP/ED #N or OST), query Jikan & AnimeThemes directly for that anime first!
         var jikanFallbackTitle: String? = null
         if (!resolvedAnime.isNullOrBlank()) {
             val targetAnime = resolvedAnime!!
-            runCatching {
-                val jikanSearch = NetworkModule.jikanApi.searchAnime(targetAnime, limit = 5)
-                val malAnime = jikanSearch.data.firstOrNull { candidate ->
-                    titleMatches(targetAnime, candidate.title) ||
-                        titleMatches(targetAnime, candidate.titleEnglish.orEmpty())
-                } ?: jikanSearch.data.firstOrNull()
+            if (SourceRotationCodec.Sources.JIKAN !in excludedMeta || SourceRotationCodec.Sources.JIKAN !in excludedArt) {
+                runCatching {
+                    val jikanSearch = NetworkModule.jikanApi.searchAnime(targetAnime, limit = 5)
+                    val malAnime = jikanSearch.data.firstOrNull { candidate ->
+                        titleMatches(targetAnime, candidate.title) ||
+                            titleMatches(targetAnime, candidate.titleEnglish.orEmpty())
+                    } ?: jikanSearch.data.firstOrNull()
 
-                if (malAnime != null) {
-                    jikanFallbackTitle = malAnime.title
-                    if (artworkUrl.isNullOrBlank()) {
-                        artworkUrl = malAnime.images?.jpg?.largeImageUrl ?: malAnime.images?.jpg?.imageUrl
-                    }
-                    if (resolvedType != AnimeThemeType.OST) {
-                        val themes = NetworkModule.jikanApi.getAnimeThemes(malAnime.malId).data
-                        val wantedList = when (resolvedType) {
-                            AnimeThemeType.OPENING -> themes?.openings.orEmpty()
-                            AnimeThemeType.ENDING -> themes?.endings.orEmpty()
-                            else -> themes?.openings.orEmpty() + themes?.endings.orEmpty()
+                    if (malAnime != null) {
+                        jikanFallbackTitle = malAnime.title
+                        if (artworkUrl.isNullOrBlank() && SourceRotationCodec.Sources.JIKAN !in excludedArt) {
+                            artworkUrl = malAnime.images?.jpg?.largeImageUrl ?: malAnime.images?.jpg?.imageUrl
+                            if (!artworkUrl.isNullOrBlank()) artSourceId = SourceRotationCodec.Sources.JIKAN
                         }
-                        val matchedLine = when {
-                            resolvedNumber != null -> wantedList.firstOrNull {
-                                it.trimStart().startsWith("${resolvedNumber}:") ||
-                                    it.trimStart().startsWith("#${resolvedNumber}:")
+                        if (resolvedType != AnimeThemeType.OST && resolvedType != AnimeThemeType.INSERT_SONG &&
+                            SourceRotationCodec.Sources.JIKAN !in excludedMeta
+                        ) {
+                            val themes = NetworkModule.jikanApi.getAnimeThemes(malAnime.malId).data
+                            val wantedList = when (resolvedType) {
+                                AnimeThemeType.OPENING -> themes?.openings.orEmpty()
+                                AnimeThemeType.ENDING -> themes?.endings.orEmpty()
+                                else -> themes?.openings.orEmpty() + themes?.endings.orEmpty()
                             }
-                            else -> wantedList.firstOrNull { line ->
-                                clues.cleanTitleVariants.any { v -> line.contains(v, ignoreCase = true) }
-                            }
-                        } ?: wantedList.takeIf { it.size == 1 }?.firstOrNull()
+                            val matchedLine = when {
+                                resolvedNumber != null -> wantedList.firstOrNull {
+                                    it.trimStart().startsWith("${resolvedNumber}:") ||
+                                        it.trimStart().startsWith("#${resolvedNumber}:")
+                                }
+                                else -> wantedList.firstOrNull { line ->
+                                    clues.cleanTitleVariants.any { v -> line.contains(v, ignoreCase = true) }
+                                }
+                            } ?: wantedList.takeIf { it.size == 1 }?.firstOrNull()
 
-                        if (matchedLine != null) {
-                            modeValidated = true
-                            extractTitleFromMalThemeString(matchedLine)?.let { resolvedTitle = it }
-                            extractSingerFromMalThemeString(matchedLine)?.let { s ->
-                                if (resolvedSinger.isBlank()) resolvedSinger = s
-                                if (resolvedArtist.isBlank()) resolvedArtist = s
+                            if (matchedLine != null) {
+                                modeValidated = true
+                                metaSourceId = SourceRotationCodec.Sources.JIKAN
+                                extractTitleFromMalThemeString(matchedLine)?.let { resolvedTitle = it }
+                                extractSingerFromMalThemeString(matchedLine)?.let { s ->
+                                    if (resolvedSinger.isBlank()) resolvedSinger = s
+                                    if (resolvedArtist.isBlank() && SourceRotationCodec.Sources.JIKAN !in excludedArtist) {
+                                        resolvedArtist = s
+                                        artistSourceId = SourceRotationCodec.Sources.JIKAN
+                                    }
+                                }
+                                score += 35
                             }
-                            score += 35
                         }
                     }
                 }
@@ -505,7 +589,7 @@ class RecognitionEngine(
                         artworkUrl = bestAnime.images.firstOrNull { it.facet.equals("Large Cover", true) }?.link
                             ?: bestAnime.images.firstOrNull()?.link
                     }
-                    if (resolvedType != AnimeThemeType.OST) {
+                    if (resolvedType != AnimeThemeType.OST && resolvedType != AnimeThemeType.INSERT_SONG) {
                         val matchedTheme = findBestAnimeTheme(
                             themes = bestAnime.animethemes,
                             clues = clues.copy(themeType = resolvedType, themeNumber = resolvedNumber)
@@ -623,12 +707,22 @@ class RecognitionEngine(
             needArtist = resolvedArtist.isBlank(),
             needSinger = resolvedSinger.isBlank(),
             needArtwork = artworkUrl.isNullOrBlank(),
-            needVideo = false
+            needVideo = false,
+            excludedSources = if (artworkUrl.isNullOrBlank()) excludedArt else excludedArtist
         )
-        if (cross.matched && !cross.title.isNullOrBlank()) resolvedTitle = cross.title
-        if (resolvedArtist.isBlank() && !cross.artist.isNullOrBlank()) resolvedArtist = cross.artist
+        if (cross.matched && !cross.title.isNullOrBlank()) {
+            resolvedTitle = cross.title
+            if (metaSourceId == null) metaSourceId = cross.metadataSourceId
+        }
+        if (resolvedArtist.isBlank() && !cross.artist.isNullOrBlank()) {
+            resolvedArtist = sanitizeArtistCandidate(cross.artist, workCorpus, resolvedAnime)
+            if (resolvedArtist.isNotBlank()) artistSourceId = cross.artistSourceId
+        }
         if (resolvedSinger.isBlank() && !cross.singer.isNullOrBlank()) resolvedSinger = cross.singer
-        if (artworkUrl.isNullOrBlank() && !cross.artworkUrl.isNullOrBlank()) artworkUrl = cross.artworkUrl
+        if (artworkUrl.isNullOrBlank() && !cross.artworkUrl.isNullOrBlank()) {
+            artworkUrl = cross.artworkUrl
+            artSourceId = cross.artworkSourceId
+        }
         if (cross.matched) score += 10
 
         // 3. Strictly synced lyrics via internal multi-source aggregator
@@ -636,12 +730,14 @@ class RecognitionEngine(
             titleVariants = listOf(resolvedTitle) + clues.cleanTitleVariants,
             artist = resolvedArtist.ifBlank { resolvedSinger },
             album = resolvedAnime,
-            durationMs = track.durationMs
+            durationMs = track.durationMs,
+            excludedSources = excludedLyrics
         )
         if (!lrcRes.syncedLrc.isNullOrBlank()) score += 10
 
         if (resolvedArtist.isBlank() && !lrcRes.discoveredArtist.isNullOrBlank()) {
-            resolvedArtist = lrcRes.discoveredArtist
+            resolvedArtist = sanitizeArtistCandidate(lrcRes.discoveredArtist, workCorpus, resolvedAnime)
+            if (resolvedArtist.isNotBlank()) artistSourceId = lrcRes.internalProviderId
         }
 
         val cachedArt = downloadAndCacheArt(artworkUrl, "anime_${track.id}_${resolvedAnime?.hashCode() ?: 0}")
@@ -653,18 +749,38 @@ class RecognitionEngine(
         val transliteratedSynced = lrcRes.syncedLrc?.let { FrenchTransliterator.transliterateLrc(it) }
             ?: existingValidSynced
 
+        val locks = track.lockedManualFields()
+        val structured = clues.structured
+        val finalTitle = if (ManualLockField.TITLE in locks) track.title else resolvedTitle
+        val finalAnime = if (ManualLockField.WORK in locks) track.animeTitle else resolvedAnime
+        val finalArtist = if (ManualLockField.ARTIST in locks) {
+            track.artist
+        } else {
+            sanitizeArtistCandidate(resolvedArtist, workCorpus, finalAnime)
+        }
+        val finalType = if (ManualLockField.CATEGORY in locks) track.animeThemeType else resolvedType
+        val finalNumber = if (ManualLockField.THEME_NUMBER in locks) track.animeThemeNumber else {
+            if (finalType == AnimeThemeType.OST || finalType == AnimeThemeType.INSERT_SONG) null else resolvedNumber
+        }
+        val finalVersion = if (ManualLockField.VERSION in locks) track.versionTag else (track.versionTag ?: structured?.version)
+        val finalFeats = track.featuredArtists.ifBlank { structured?.featuredArtists?.joinToString(", ").orEmpty() }
+
         val updated = track.copy(
             recognitionMode = RecognitionMode.ANIME,
             modeValidated = modeValidated,
-            title = resolvedTitle,
-            artist = resolvedArtist,
+            title = finalTitle,
+            artist = finalArtist,
             singer = "",
             album = "",
             year = null,
-            animeTitle = resolvedAnime,
+            animeTitle = finalAnime,
             animeSeasonOrArc = null,
-            animeThemeType = resolvedType,
-            animeThemeNumber = resolvedNumber,
+            animeThemeType = finalType,
+            animeThemeNumber = finalNumber,
+            versionTag = finalVersion,
+            featuredArtists = finalFeats,
+            metadataSource = track.metadataSource.ifBlank { structured?.metadataSource.orEmpty() },
+            filenameSource = track.filenameSource.ifBlank { structured?.filenameSource.orEmpty() },
             artworkLocalPath = cachedArt,
             artworkRemoteUrl = artworkUrl,
             artworkIsThemeSpecific = artworkSpecific,
@@ -679,11 +795,22 @@ class RecognitionEngine(
             researchAttempts = attemptNum,
             lastAnalyzedAt = System.currentTimeMillis()
         )
-        val comp = updated.computeCompleteness()
+        val withSources = SourceRotationCodec.withResolvedSources(
+            updated,
+            buildMap {
+                put(SourceFieldCategory.ARTWORK, if (!artworkUrl.isNullOrBlank()) (artSourceId ?: SourceRotationCodec.Sources.ANIMETHEMES) else null)
+                put(SourceFieldCategory.ARTIST, if (finalArtist.isNotBlank()) artistSourceId else null)
+                put(SourceFieldCategory.METADATA, metaSourceId ?: SourceRotationCodec.Sources.ANIMETHEMES)
+                if (!lrcRes.syncedLrc.isNullOrBlank()) {
+                    put(SourceFieldCategory.LYRICS, lrcRes.internalProviderId)
+                }
+            }
+        )
+        val comp = withSources.computeCompleteness()
         val finalScore = computeCombinedScore(score, comp)
-        return updated.copy(
+        return withSources.copy(
             confidenceScore = finalScore,
-            confidenceStatus = finalizeConfidenceStatus(finalScore, comp),
+            confidenceStatus = if (track.confidenceStatus == ConfidenceStatus.CONFIRMED_USER) ConfidenceStatus.CONFIRMED_USER else finalizeConfidenceStatus(finalScore, comp),
             identificationExplanation = ""
         )
     }
@@ -692,16 +819,27 @@ class RecognitionEngine(
         track: TrackEntity,
         clues: ParsedPathClues,
         modeValidatedInitially: Boolean,
-        attemptNum: Int
+        attemptNum: Int,
+        workCorpus: AnimeArtistExclusionTracker.WorkForbiddenCorpus = AnimeArtistExclusionTracker.WorkForbiddenCorpus.EMPTY
     ): TrackEntity {
         var resolvedTitle = clues.titleCandidate
-        var resolvedArtist = track.artist.ifBlank { clues.artistCandidate.orEmpty() }
+        var resolvedArtist = sanitizeArtistCandidate(
+            track.artist.ifBlank { clues.artistCandidate.orEmpty() },
+            workCorpus,
+            clues.verifiedWorkTitle
+        )
         var resolvedSinger = track.singer.ifBlank { clues.singerCandidate.orEmpty() }
         var resolvedAlbum = track.album
         var resolvedYear = track.year
         var modeValidated = modeValidatedInitially
         var artworkUrl: String? = track.artworkRemoteUrl
         var score = if (resolvedArtist.isNotBlank()) 20 else 10
+        val excludedArt = SourceRotationCodec.activeRejectedSources(track, SourceFieldCategory.ARTWORK)
+        val excludedArtist = SourceRotationCodec.activeRejectedSources(track, SourceFieldCategory.ARTIST)
+        val excludedLyrics = SourceRotationCodec.activeRejectedSources(track, SourceFieldCategory.LYRICS)
+        var artSourceId = SourceRotationCodec.getResolvedSource(track, SourceFieldCategory.ARTWORK)
+        var artistSourceId = SourceRotationCodec.getResolvedSource(track, SourceFieldCategory.ARTIST)
+        var metaSourceId = SourceRotationCodec.getResolvedSource(track, SourceFieldCategory.METADATA)
 
         for (variant in clues.cleanTitleVariants) {
             val cross = crossEnrichAudioSources(
@@ -713,15 +851,28 @@ class RecognitionEngine(
                 needArtist = true,
                 needSinger = true,
                 needArtwork = true,
-                needVideo = false
+                needVideo = false,
+                excludedSources = excludedArt + excludedArtist
             )
             if (cross.matched) {
-                if (!cross.title.isNullOrBlank()) resolvedTitle = cross.title
-                if (!cross.artist.isNullOrBlank()) resolvedArtist = cross.artist
+                if (!cross.title.isNullOrBlank()) {
+                    resolvedTitle = cross.title
+                    metaSourceId = cross.metadataSourceId
+                }
+                if (!cross.artist.isNullOrBlank()) {
+                    val safe = sanitizeArtistCandidate(cross.artist, workCorpus, clues.verifiedWorkTitle)
+                    if (safe.isNotBlank()) {
+                        resolvedArtist = safe
+                        artistSourceId = cross.artistSourceId
+                    }
+                }
                 if (!cross.singer.isNullOrBlank()) resolvedSinger = cross.singer
                 if (resolvedAlbum.isBlank() && !cross.album.isNullOrBlank()) resolvedAlbum = cross.album
                 if (resolvedYear == null) resolvedYear = cross.year
-                if (artworkUrl.isNullOrBlank() && !cross.artworkUrl.isNullOrBlank()) artworkUrl = cross.artworkUrl
+                if (artworkUrl.isNullOrBlank() && !cross.artworkUrl.isNullOrBlank()) {
+                    artworkUrl = cross.artworkUrl
+                    artSourceId = cross.artworkSourceId
+                }
                 modeValidated = true
                 score += 45
                 break
@@ -732,25 +883,34 @@ class RecognitionEngine(
             titleVariants = listOf(resolvedTitle) + clues.cleanTitleVariants,
             artist = resolvedArtist.ifBlank { resolvedSinger },
             album = resolvedAlbum,
-            durationMs = track.durationMs
+            durationMs = track.durationMs,
+            excludedSources = excludedLyrics
         )
         if (!lrcRes.syncedLrc.isNullOrBlank()) score += 15
 
         if (resolvedArtist.isBlank() && !lrcRes.discoveredArtist.isNullOrBlank()) {
-            resolvedArtist = lrcRes.discoveredArtist
-            modeValidated = true
-            val artRetry = crossEnrichAudioSources(
-                title = resolvedTitle,
-                artist = resolvedArtist,
-                singer = "",
-                album = "",
-                durationMs = track.durationMs,
-                needArtist = false,
-                needSinger = false,
-                needArtwork = artworkUrl.isNullOrBlank(),
-                needVideo = false
-            )
-            if (artworkUrl.isNullOrBlank() && !artRetry.artworkUrl.isNullOrBlank()) artworkUrl = artRetry.artworkUrl
+            val safeDiscovered = sanitizeArtistCandidate(lrcRes.discoveredArtist, workCorpus, clues.verifiedWorkTitle)
+            if (safeDiscovered.isNotBlank()) {
+                resolvedArtist = safeDiscovered
+                artistSourceId = lrcRes.internalProviderId
+                modeValidated = true
+                val artRetry = crossEnrichAudioSources(
+                    title = resolvedTitle,
+                    artist = resolvedArtist,
+                    singer = "",
+                    album = "",
+                    durationMs = track.durationMs,
+                    needArtist = false,
+                    needSinger = false,
+                    needArtwork = artworkUrl.isNullOrBlank(),
+                    needVideo = false,
+                    excludedSources = excludedArt
+                )
+                if (artworkUrl.isNullOrBlank() && !artRetry.artworkUrl.isNullOrBlank()) {
+                    artworkUrl = artRetry.artworkUrl
+                    artSourceId = artRetry.artworkSourceId
+                }
+            }
         }
 
         val cachedArt = downloadAndCacheArt(artworkUrl, "music_${track.id}_${resolvedArtist.hashCode()}")
@@ -762,16 +922,22 @@ class RecognitionEngine(
         val transliteratedSynced = lrcRes.syncedLrc?.let { FrenchTransliterator.transliterateLrc(it) }
             ?: existingValidSynced
 
+        val locks = track.lockedManualFields()
+        val structured = clues.structured
         val updated = track.copy(
             recognitionMode = RecognitionMode.CLASSIC_MUSIC,
             modeValidated = modeValidated,
-            title = resolvedTitle,
-            artist = resolvedArtist,
+            title = if (ManualLockField.TITLE in locks) track.title else resolvedTitle,
+            artist = if (ManualLockField.ARTIST in locks) track.artist else sanitizeArtistCandidate(resolvedArtist, workCorpus, clues.verifiedWorkTitle),
             singer = "",
             album = "",
             year = null,
             animeTitle = null,
             animeSeasonOrArc = null,
+            versionTag = if (ManualLockField.VERSION in locks) track.versionTag else (track.versionTag ?: structured?.version),
+            featuredArtists = track.featuredArtists.ifBlank { structured?.featuredArtists?.joinToString(", ").orEmpty() },
+            metadataSource = track.metadataSource.ifBlank { structured?.metadataSource.orEmpty() },
+            filenameSource = track.filenameSource.ifBlank { structured?.filenameSource.orEmpty() },
             artworkLocalPath = cachedArt,
             artworkRemoteUrl = artworkUrl,
             artworkIsThemeSpecific = false,
@@ -786,11 +952,22 @@ class RecognitionEngine(
             researchAttempts = attemptNum,
             lastAnalyzedAt = System.currentTimeMillis()
         )
-        val comp = updated.computeCompleteness()
+        val withSources = SourceRotationCodec.withResolvedSources(
+            updated,
+            buildMap {
+                put(SourceFieldCategory.ARTWORK, if (!artworkUrl.isNullOrBlank()) artSourceId else null)
+                put(SourceFieldCategory.ARTIST, if (updated.artist.isNotBlank()) artistSourceId else null)
+                put(SourceFieldCategory.METADATA, metaSourceId)
+                if (!lrcRes.syncedLrc.isNullOrBlank()) {
+                    put(SourceFieldCategory.LYRICS, lrcRes.internalProviderId)
+                }
+            }
+        )
+        val comp = withSources.computeCompleteness()
         val finalScore = computeCombinedScore(score, comp)
-        return updated.copy(
+        return withSources.copy(
             confidenceScore = finalScore,
-            confidenceStatus = finalizeConfidenceStatus(finalScore, comp),
+            confidenceStatus = if (track.confidenceStatus == ConfidenceStatus.CONFIRMED_USER) ConfidenceStatus.CONFIRMED_USER else finalizeConfidenceStatus(finalScore, comp),
             identificationExplanation = ""
         )
     }
@@ -799,10 +976,15 @@ class RecognitionEngine(
         track: TrackEntity,
         clues: ParsedPathClues,
         modeValidatedInitially: Boolean,
-        attemptNum: Int
+        attemptNum: Int,
+        workCorpus: AnimeArtistExclusionTracker.WorkForbiddenCorpus = AnimeArtistExclusionTracker.WorkForbiddenCorpus.EMPTY
     ): TrackEntity {
         var resolvedTitle = clues.titleCandidate
-        var resolvedArtist = track.artist.ifBlank { clues.artistCandidate.orEmpty() }
+        var resolvedArtist = sanitizeArtistCandidate(
+            track.artist.ifBlank { clues.artistCandidate.orEmpty() },
+            workCorpus,
+            track.ostWorkTitle ?: clues.verifiedWorkTitle
+        )
         var resolvedSinger = track.singer.ifBlank { clues.singerCandidate.orEmpty() }
         val userConfiguredWork = track.ostWorkTitle?.takeIf {
             it.isNotBlank() && (track.modeValidated || track.confidenceStatus == ConfidenceStatus.CONFIRMED_USER)
@@ -814,24 +996,36 @@ class RecognitionEngine(
         var modeValidated = modeValidatedInitially || userConfiguredWork != null
         var artworkUrl: String? = track.artworkRemoteUrl
         var score = if (resolvedArtist.isNotBlank() || !resolvedWork.isNullOrBlank()) 25 else 15
+        val excludedArt = SourceRotationCodec.activeRejectedSources(track, SourceFieldCategory.ARTWORK)
+        val excludedArtist = SourceRotationCodec.activeRejectedSources(track, SourceFieldCategory.ARTIST)
+        val excludedLyrics = SourceRotationCodec.activeRejectedSources(track, SourceFieldCategory.LYRICS)
+        var artSourceId = SourceRotationCodec.getResolvedSource(track, SourceFieldCategory.ARTWORK)
+        var artistSourceId = SourceRotationCodec.getResolvedSource(track, SourceFieldCategory.ARTIST)
+        var metaSourceId = SourceRotationCodec.getResolvedSource(track, SourceFieldCategory.METADATA)
 
         val workQuery = resolvedWork ?: clues.folderSearchHint ?: resolvedTitle
-        runCatching {
-            val shows = NetworkModule.tvMazeApi.searchShows(workQuery)
-            val bestShow = shows.firstOrNull { s ->
-                s.show != null && titleMatches(workQuery, s.show.name)
-            }?.show
-            if (bestShow != null) {
-                if (userConfiguredWork == null) resolvedWork = bestShow.name
-                if (track.ostWorkType.isNullOrBlank()) resolvedWorkType = "Série TV"
-                if (resolvedYear == null) resolvedYear = bestShow.premiered?.take(4)?.toIntOrNull()
-                if (artworkUrl.isNullOrBlank()) artworkUrl = bestShow.image?.original ?: bestShow.image?.medium
-                modeValidated = true
-                score += 25
+        if (SourceRotationCodec.Sources.TVMAZE !in excludedArt) {
+            runCatching {
+                val shows = NetworkModule.tvMazeApi.searchShows(workQuery)
+                val bestShow = shows.firstOrNull { s ->
+                    s.show != null && titleMatches(workQuery, s.show.name)
+                }?.show
+                if (bestShow != null) {
+                    if (userConfiguredWork == null) resolvedWork = bestShow.name
+                    if (track.ostWorkType.isNullOrBlank()) resolvedWorkType = "Série TV"
+                    if (resolvedYear == null) resolvedYear = bestShow.premiered?.take(4)?.toIntOrNull()
+                    if (artworkUrl.isNullOrBlank()) {
+                        artworkUrl = bestShow.image?.original ?: bestShow.image?.medium
+                        if (!artworkUrl.isNullOrBlank()) artSourceId = SourceRotationCodec.Sources.TVMAZE
+                    }
+                    metaSourceId = metaSourceId ?: SourceRotationCodec.Sources.TVMAZE
+                    modeValidated = true
+                    score += 25
+                }
             }
         }
 
-        if (artworkUrl.isNullOrBlank()) {
+        if (artworkUrl.isNullOrBlank() && SourceRotationCodec.Sources.JIKAN !in excludedArt) {
             runCatching {
                 val jikan = NetworkModule.jikanApi.searchAnime(workQuery)
                 val hit = jikan.data.firstOrNull {
@@ -844,13 +1038,15 @@ class RecognitionEngine(
                     }
                     if (resolvedYear == null) resolvedYear = hit.year
                     artworkUrl = hit.images?.jpg?.largeImageUrl ?: hit.images?.jpg?.imageUrl
+                    if (!artworkUrl.isNullOrBlank()) artSourceId = SourceRotationCodec.Sources.JIKAN
+                    metaSourceId = metaSourceId ?: SourceRotationCodec.Sources.JIKAN
                     modeValidated = true
                     score += 25
                 }
             }
         }
 
-        if (artworkUrl.isNullOrBlank()) {
+        if (artworkUrl.isNullOrBlank() && SourceRotationCodec.Sources.ANILIST !in excludedArt) {
             runCatching {
                 val aniMedia = NetworkModule.searchAniListAnime(workQuery, perPage = 4)
                 val aniHit = aniMedia.firstOrNull {
@@ -868,6 +1064,8 @@ class RecognitionEngine(
                     }
                     if (resolvedYear == null) resolvedYear = aniHit.seasonYear ?: aniHit.startDate?.year
                     artworkUrl = aniHit.coverImage?.extraLarge ?: aniHit.coverImage?.large ?: aniHit.coverImage?.medium
+                    if (!artworkUrl.isNullOrBlank()) artSourceId = SourceRotationCodec.Sources.ANILIST
+                    metaSourceId = metaSourceId ?: SourceRotationCodec.Sources.ANILIST
                     modeValidated = true
                     score += 25
                 }
@@ -883,13 +1081,23 @@ class RecognitionEngine(
             needArtist = true,
             needSinger = true,
             needArtwork = artworkUrl.isNullOrBlank(),
-            needVideo = false
+            needVideo = false,
+            excludedSources = if (artworkUrl.isNullOrBlank()) (excludedArt + excludedArtist) else excludedArtist
         )
-        if (cross.matched && !cross.title.isNullOrBlank()) resolvedTitle = cross.title
-        if (resolvedArtist.isBlank() && !cross.artist.isNullOrBlank()) resolvedArtist = cross.artist
+        if (cross.matched && !cross.title.isNullOrBlank()) {
+            resolvedTitle = cross.title
+            if (metaSourceId == null) metaSourceId = cross.metadataSourceId
+        }
+        if (resolvedArtist.isBlank() && !cross.artist.isNullOrBlank()) {
+            resolvedArtist = sanitizeArtistCandidate(cross.artist, workCorpus, resolvedWork)
+            if (resolvedArtist.isNotBlank()) artistSourceId = cross.artistSourceId
+        }
         if (resolvedSinger.isBlank() && !cross.singer.isNullOrBlank()) resolvedSinger = cross.singer
         if (resolvedAlbum.isBlank() && !cross.album.isNullOrBlank()) resolvedAlbum = cross.album
-        if (artworkUrl.isNullOrBlank() && !cross.artworkUrl.isNullOrBlank()) artworkUrl = cross.artworkUrl
+        if (artworkUrl.isNullOrBlank() && !cross.artworkUrl.isNullOrBlank()) {
+            artworkUrl = cross.artworkUrl
+            artSourceId = cross.artworkSourceId
+        }
         if (cross.matched) {
             modeValidated = true
             score += 20
@@ -899,7 +1107,8 @@ class RecognitionEngine(
             titleVariants = listOf(resolvedTitle) + clues.cleanTitleVariants,
             artist = resolvedArtist.ifBlank { resolvedSinger },
             album = resolvedWork,
-            durationMs = track.durationMs
+            durationMs = track.durationMs,
+            excludedSources = excludedLyrics
         )
         if (!lrcRes.syncedLrc.isNullOrBlank()) score += 10
 
@@ -912,21 +1121,28 @@ class RecognitionEngine(
         val transliteratedSynced = lrcRes.syncedLrc?.let { FrenchTransliterator.transliterateLrc(it) }
             ?: existingValidSynced
 
+        val locks = track.lockedManualFields()
+        val structured = clues.structured
+        val finalWork = if (ManualLockField.WORK in locks) track.ostWorkTitle else resolvedWork
         val updated = track.copy(
             recognitionMode = RecognitionMode.OST,
             modeValidated = modeValidated,
-            title = resolvedTitle,
-            artist = resolvedArtist,
+            title = if (ManualLockField.TITLE in locks) track.title else resolvedTitle,
+            artist = if (ManualLockField.ARTIST in locks) track.artist else sanitizeArtistCandidate(resolvedArtist, workCorpus, finalWork),
             singer = "",
             album = "",
             year = null,
             animeTitle = null,
             animeSeasonOrArc = null,
-            ostWorkTitle = resolvedWork,
-            ostWorkType = resolvedWorkType,
+            ostWorkTitle = if (ManualLockField.WORK in locks) track.ostWorkTitle else resolvedWork,
+            ostWorkType = if (ManualLockField.CATEGORY in locks) track.ostWorkType else resolvedWorkType,
             ostWorkSummary = null,
             animeThemeType = AnimeThemeType.OST,
             animeThemeNumber = null,
+            versionTag = if (ManualLockField.VERSION in locks) track.versionTag else (track.versionTag ?: structured?.version),
+            featuredArtists = track.featuredArtists.ifBlank { structured?.featuredArtists?.joinToString(", ").orEmpty() },
+            metadataSource = track.metadataSource.ifBlank { structured?.metadataSource.orEmpty() },
+            filenameSource = track.filenameSource.ifBlank { structured?.filenameSource.orEmpty() },
             artworkLocalPath = cachedArt,
             artworkRemoteUrl = artworkUrl,
             syncedLyricsLrc = transliteratedSynced,
@@ -937,11 +1153,22 @@ class RecognitionEngine(
             researchAttempts = attemptNum,
             lastAnalyzedAt = System.currentTimeMillis()
         )
-        val comp = updated.computeCompleteness()
+        val withSources = SourceRotationCodec.withResolvedSources(
+            updated,
+            buildMap {
+                put(SourceFieldCategory.ARTWORK, if (!artworkUrl.isNullOrBlank()) artSourceId else null)
+                put(SourceFieldCategory.ARTIST, if (updated.artist.isNotBlank()) artistSourceId else null)
+                put(SourceFieldCategory.METADATA, metaSourceId)
+                if (!lrcRes.syncedLrc.isNullOrBlank()) {
+                    put(SourceFieldCategory.LYRICS, lrcRes.internalProviderId)
+                }
+            }
+        )
+        val comp = withSources.computeCompleteness()
         val finalScore = computeCombinedScore(score, comp)
-        return updated.copy(
+        return withSources.copy(
             confidenceScore = finalScore,
-            confidenceStatus = finalizeConfidenceStatus(finalScore, comp),
+            confidenceStatus = if (track.confidenceStatus == ConfidenceStatus.CONFIRMED_USER) ConfidenceStatus.CONFIRMED_USER else finalizeConfidenceStatus(finalScore, comp),
             identificationExplanation = ""
         )
     }
@@ -956,7 +1183,10 @@ class RecognitionEngine(
         val artworkUrl: String? = null,
         val videoUrl: String? = null,
         val videoTitle: String? = null,
-        val videoSource: String? = null
+        val videoSource: String? = null,
+        val artistSourceId: String? = null,
+        val artworkSourceId: String? = null,
+        val metadataSourceId: String? = null
     )
 
     private suspend fun crossEnrichAudioSources(
@@ -968,8 +1198,10 @@ class RecognitionEngine(
         needArtist: Boolean,
         needSinger: Boolean,
         needArtwork: Boolean,
-        needVideo: Boolean
+        needVideo: Boolean,
+        excludedSources: Set<String> = emptySet()
     ): CrossEnrichResult {
+        val excluded = excludedSources.map { it.uppercase() }.toSet()
         var matched = false
         var outTitle: String? = null
         var outArtist: String? = artist.takeIf { it.isNotBlank() }
@@ -980,6 +1212,9 @@ class RecognitionEngine(
         var outVideoUrl: String? = null
         var outVideoTitle: String? = null
         var outVideoSource: String? = null
+        var artistSrcId: String? = null
+        var artworkSrcId: String? = null
+        var metaSrcId: String? = null
 
         val deezerQueries = buildList {
             if (artist.isNotBlank()) add("$artist $title")
@@ -987,31 +1222,38 @@ class RecognitionEngine(
             if (album.isNotBlank()) add("$title $album")
         }.distinct()
 
-        for (dq in deezerQueries) {
-            val dzHit = runCatching {
-                val res = NetworkModule.deezerApi.searchTracks(dq)
-                val valid = res.data.filter { item ->
-                    val candTitle = item.titleShort ?: item.title.orEmpty()
-                    val candArtist = item.artist?.name.orEmpty()
-                    titleMatches(title, candTitle) &&
-                        (artist.isBlank() || artistMatches(artist, candArtist))
-                }
-                pickClosestByDuration(valid, durationMs, maxToleranceMs = 25_000L) { (it.duration ?: 0) * 1000L }
-            }.getOrNull()
+        if (SourceRotationCodec.Sources.DEEZER !in excluded) {
+            for (dq in deezerQueries) {
+                val dzHit = runCatching {
+                    val res = NetworkModule.deezerApi.searchTracks(dq)
+                    val valid = res.data.filter { item ->
+                        val candTitle = item.titleShort ?: item.title.orEmpty()
+                        val candArtist = item.artist?.name.orEmpty()
+                        titleMatches(title, candTitle) &&
+                            (artist.isBlank() || artistMatches(artist, candArtist))
+                    }
+                    pickClosestByDuration(valid, durationMs, maxToleranceMs = 25_000L) { (it.duration ?: 0) * 1000L }
+                }.getOrNull()
 
-            if (dzHit != null) {
-                matched = true
-                outTitle = dzHit.titleShort ?: dzHit.title
-                val dzArtist = dzHit.artist?.name?.takeIf { it.isNotBlank() }
-                if (needArtist && outArtist.isNullOrBlank() && dzArtist != null) outArtist = dzArtist
-                if (needSinger && outSinger.isNullOrBlank()) {
-                    outSinger = extractFeatSinger(dzHit.title.orEmpty()) ?: dzArtist
+                if (dzHit != null) {
+                    matched = true
+                    metaSrcId = metaSrcId ?: SourceRotationCodec.Sources.DEEZER
+                    outTitle = dzHit.titleShort ?: dzHit.title
+                    val dzArtist = dzHit.artist?.name?.takeIf { it.isNotBlank() }
+                    if (needArtist && outArtist.isNullOrBlank() && dzArtist != null) {
+                        outArtist = dzArtist
+                        artistSrcId = SourceRotationCodec.Sources.DEEZER
+                    }
+                    if (needSinger && outSinger.isNullOrBlank()) {
+                        outSinger = extractFeatSinger(dzHit.title.orEmpty()) ?: dzArtist
+                    }
+                    if (outAlbum.isNullOrBlank()) outAlbum = dzHit.album?.title
+                    if (needArtwork && outArt.isNullOrBlank()) {
+                        outArt = dzHit.album?.coverXl ?: dzHit.album?.coverBig
+                        if (!outArt.isNullOrBlank()) artworkSrcId = SourceRotationCodec.Sources.DEEZER
+                    }
+                    break
                 }
-                if (outAlbum.isNullOrBlank()) outAlbum = dzHit.album?.title
-                if (needArtwork && outArt.isNullOrBlank()) {
-                    outArt = dzHit.album?.coverXl ?: dzHit.album?.coverBig
-                }
-                break
             }
         }
 
@@ -1024,68 +1266,78 @@ class RecognitionEngine(
             add("recording:\"$title\"")
         }.distinct()
 
-        for (mbq in mbQueries) {
-            val mbHit = runCatching {
-                rateLimitMusicBrainz()
-                val res = NetworkModule.musicBrainzApi.searchRecordings(mbq)
-                val valid = res.recordings.filter { rec ->
-                    val credit = rec.artistCredit.mapNotNull { it.name ?: it.artist?.name }.joinToString(", ")
-                    rec.score >= 65 &&
-                        titleMatches(title, rec.title) &&
-                        (effectiveArtist.isBlank() || artistMatches(effectiveArtist, credit))
-                }
-                pickClosestByDuration(valid, durationMs, maxToleranceMs = 25_000L) { it.length ?: 0L }
-            }.getOrNull()
-
-            if (mbHit != null) {
-                matched = true
-                if (outTitle.isNullOrBlank()) outTitle = mbHit.title.takeIf { it.isNotBlank() }
-                val credit = mbHit.artistCredit.mapNotNull { it.name ?: it.artist?.name }.joinToString(", ")
-                if (outArtist.isNullOrBlank() && credit.isNotBlank()) outArtist = credit
-
-                val release = mbHit.releases.firstOrNull { it.coverArtArchive?.artwork == true }
-                    ?: mbHit.releases.firstOrNull()
-                if (release != null) {
-                    if (outAlbum.isNullOrBlank()) outAlbum = release.title
-                    if (outYear == null) outYear = release.date?.take(4)?.toIntOrNull()
-                    if (needArtwork && outArt.isNullOrBlank() && release.coverArtArchive?.artwork == true) {
-                        outArt = "https://coverartarchive.org/release/${release.id}/front-500"
+        if (SourceRotationCodec.Sources.MUSICBRAINZ !in excluded) {
+            for (mbq in mbQueries) {
+                val mbHit = runCatching {
+                    rateLimitMusicBrainz()
+                    val res = NetworkModule.musicBrainzApi.searchRecordings(mbq)
+                    val valid = res.recordings.filter { rec ->
+                        val credit = rec.artistCredit.mapNotNull { it.name ?: it.artist?.name }.joinToString(", ")
+                        rec.score >= 65 &&
+                            titleMatches(title, rec.title) &&
+                            (effectiveArtist.isBlank() || artistMatches(effectiveArtist, credit))
                     }
-                }
+                    pickClosestByDuration(valid, durationMs, maxToleranceMs = 25_000L) { it.length ?: 0L }
+                }.getOrNull()
 
-                if (needSinger || outSinger.isNullOrBlank()) {
-                    runCatching {
-                        rateLimitMusicBrainz()
-                        val detail = NetworkModule.musicBrainzApi.getRecordingDetails(mbHit.id)
-                        val vocalists = detail.relations
-                            .filter { rel ->
-                                rel.type.equals("vocal", true) ||
-                                    (rel.type.equals("performer", true) &&
-                                        rel.attributes.any { it.contains("vocal", true) })
+                if (mbHit != null) {
+                    matched = true
+                    metaSrcId = metaSrcId ?: SourceRotationCodec.Sources.MUSICBRAINZ
+                    if (outTitle.isNullOrBlank()) outTitle = mbHit.title.takeIf { it.isNotBlank() }
+                    val credit = mbHit.artistCredit.mapNotNull { it.name ?: it.artist?.name }.joinToString(", ")
+                    if (outArtist.isNullOrBlank() && credit.isNotBlank()) {
+                        outArtist = credit
+                        artistSrcId = SourceRotationCodec.Sources.MUSICBRAINZ
+                    }
+
+                    val release = mbHit.releases.firstOrNull { it.coverArtArchive?.artwork == true }
+                        ?: mbHit.releases.firstOrNull()
+                    if (release != null) {
+                        if (outAlbum.isNullOrBlank()) outAlbum = release.title
+                        if (outYear == null) outYear = release.date?.take(4)?.toIntOrNull()
+                        if (needArtwork && outArt.isNullOrBlank() && release.coverArtArchive?.artwork == true) {
+                            outArt = "https://coverartarchive.org/release/${release.id}/front-500"
+                            artworkSrcId = SourceRotationCodec.Sources.MUSICBRAINZ
+                        }
+                    }
+
+                    if (needSinger || outSinger.isNullOrBlank()) {
+                        runCatching {
+                            rateLimitMusicBrainz()
+                            val detail = NetworkModule.musicBrainzApi.getRecordingDetails(mbHit.id)
+                            val vocalists = detail.relations
+                                .filter { rel ->
+                                    rel.type.equals("vocal", true) ||
+                                        (rel.type.equals("performer", true) &&
+                                            rel.attributes.any { it.contains("vocal", true) })
+                                }
+                                .mapNotNull { it.artist?.name }
+                                .distinct()
+                            val composers = detail.relations
+                                .filter { it.type.equals("composer", true) }
+                                .mapNotNull { it.artist?.name }
+                                .distinct()
+                            if (vocalists.isNotEmpty()) {
+                                outSinger = vocalists.joinToString(", ")
+                            } else if (outSinger.isNullOrBlank() && credit.isNotBlank()) {
+                                outSinger = credit
                             }
-                            .mapNotNull { it.artist?.name }
-                            .distinct()
-                        val composers = detail.relations
-                            .filter { it.type.equals("composer", true) }
-                            .mapNotNull { it.artist?.name }
-                            .distinct()
-                        if (vocalists.isNotEmpty()) {
-                            outSinger = vocalists.joinToString(", ")
-                        } else if (outSinger.isNullOrBlank() && credit.isNotBlank()) {
-                            outSinger = credit
-                        }
-                        if (composers.isNotEmpty() && outArtist.isNullOrBlank()) {
-                            outArtist = composers.joinToString(", ")
+                            if (composers.isNotEmpty() && outArtist.isNullOrBlank()) {
+                                outArtist = composers.joinToString(", ")
+                                artistSrcId = SourceRotationCodec.Sources.MUSICBRAINZ
+                            }
                         }
                     }
+                    break
                 }
-                break
             }
         }
 
         val itunesTerm = listOfNotNull((outArtist ?: effectiveArtist).takeIf { it.isNotBlank() }, outTitle ?: title)
             .joinToString(" ")
-        if ((needArtwork && outArt.isNullOrBlank()) || outArtist.isNullOrBlank() || outSinger.isNullOrBlank() || outAlbum.isNullOrBlank()) {
+        if (SourceRotationCodec.Sources.ITUNES !in excluded &&
+            ((needArtwork && outArt.isNullOrBlank()) || outArtist.isNullOrBlank() || outSinger.isNullOrBlank() || outAlbum.isNullOrBlank())
+        ) {
             runCatching {
                 val itunes = NetworkModule.itunesApi.search(term = itunesTerm, media = "music", entity = "song", limit = 6)
                 val valid = itunes.results.filter { item ->
@@ -1095,8 +1347,12 @@ class RecognitionEngine(
                 val hit = pickClosestByDuration(valid, durationMs, maxToleranceMs = 25_000L) { it.trackTimeMillis ?: 0L }
                 if (hit != null) {
                     matched = true
+                    metaSrcId = metaSrcId ?: SourceRotationCodec.Sources.ITUNES
                     if (outTitle.isNullOrBlank()) outTitle = hit.trackName
-                    if (outArtist.isNullOrBlank()) outArtist = hit.artistName
+                    if (outArtist.isNullOrBlank()) {
+                        outArtist = hit.artistName
+                        if (!outArtist.isNullOrBlank()) artistSrcId = SourceRotationCodec.Sources.ITUNES
+                    }
                     if (outSinger.isNullOrBlank()) {
                         outSinger = extractFeatSinger(hit.trackName.orEmpty()) ?: hit.artistName
                     }
@@ -1104,6 +1360,7 @@ class RecognitionEngine(
                     if (outYear == null) outYear = hit.releaseDate?.take(4)?.toIntOrNull()
                     if (outArt.isNullOrBlank() && !hit.artworkUrl100.isNullOrBlank()) {
                         outArt = hit.artworkUrl100.replace("100x100bb", "600x600bb")
+                        if (!outArt.isNullOrBlank()) artworkSrcId = SourceRotationCodec.Sources.ITUNES
                     }
                 }
             }
@@ -1123,7 +1380,10 @@ class RecognitionEngine(
             artworkUrl = outArt,
             videoUrl = outVideoUrl,
             videoTitle = outVideoTitle,
-            videoSource = outVideoSource
+            videoSource = outVideoSource,
+            artistSourceId = artistSrcId,
+            artworkSourceId = artworkSrcId,
+            metadataSourceId = metaSrcId
         )
     }
 
@@ -1132,28 +1392,32 @@ class RecognitionEngine(
         val plainLrc: String? = null,
         val source: String? = null,
         val discoveredArtist: String? = null,
-        val isInstrumental: Boolean = false
+        val isInstrumental: Boolean = false,
+        val internalProviderId: String? = null
     )
 
     private suspend fun fetchLyricsWithFallback(
         titleVariants: List<String>,
         artist: String,
         @Suppress("UNUSED_PARAMETER") album: String?,
-        durationMs: Long
+        durationMs: Long,
+        excludedSources: Set<String> = emptySet()
     ): LyricsFetchResult {
         val agg = LyricsAggregator.fetchBestSyncedLyrics(
             titleVariants = titleVariants,
             artist = artist,
             durationMs = durationMs,
             titleMatchesFn = { q, c -> titleMatches(q, c) },
-            artistMatchesFn = { q, c -> artistMatches(q, c) }
+            artistMatchesFn = { q, c -> artistMatches(q, c) },
+            excludedSources = excludedSources
         )
         return LyricsFetchResult(
             syncedLrc = agg.syncedLrc,
             plainLrc = null,
             source = if (!agg.syncedLrc.isNullOrBlank()) "Synchronisé" else null,
             discoveredArtist = agg.discoveredArtist,
-            isInstrumental = false
+            isInstrumental = false,
+            internalProviderId = agg.providerSourceId
         )
     }
 
@@ -1201,28 +1465,71 @@ class RecognitionEngine(
         return (intersection / union) >= 0.5
     }
 
-    internal fun artistMatches(query: String, candidate: String): Boolean {
-        val a = normalizeForMatch(query)
-        val b = normalizeForMatch(candidate)
-        if (a.isBlank() || b.isBlank()) return false
-        if (a == b || a.contains(b) || b.contains(a)) return true
-        val ta = a.split(' ').filter { it.length >= 2 }.toSet()
-        val tb = b.split(' ').filter { it.length >= 2 }.toSet()
-        if (ta.isEmpty() || tb.isEmpty()) return false
-        val intersection = ta.intersect(tb).size
-        return intersection >= 1 && (intersection.toDouble() / minOf(ta.size, tb.size)) >= 0.5
+    private fun sanitizeArtistCandidate(
+        candidate: String,
+        workCorpus: AnimeArtistExclusionTracker.WorkForbiddenCorpus,
+        currentTrackWork: String?
+    ): String {
+        val clean = candidate.trim()
+        if (clean.isBlank()) return ""
+        val effectiveCorpus = if (currentTrackWork.isNullOrBlank()) {
+            workCorpus
+        } else {
+            AnimeArtistExclusionTracker.buildCorpus(
+                workProfiles = emptyList(),
+                extraWorkNames = workCorpus.registeredWorks.map { it.first } + currentTrackWork
+            )
+        }
+        if (AnimeArtistExclusionTracker.isBlockedAnimeAsArtist(clean, effectiveCorpus)) {
+            return ""
+        }
+        return clean
     }
 
-    private fun normalizeForMatch(raw: String): String {
-        val nfd = Normalizer.normalize(raw.lowercase(), Normalizer.Form.NFD)
-        return nfd
-            .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
-            .replace(Regex("\\([^)]*\\)"), " ")
-            .replace(Regex("\\[[^]]*]"), " ")
-            .replace(Regex("[^a-z0-9\\s]"), " ")
-            .replace(Regex("\\s+"), " ")
-            .trim()
+    internal fun artistMatches(query: String, candidate: String): Boolean {
+        val qSegments = splitArtistCredits(query)
+        val cSegments = splitArtistCredits(candidate)
+        if (qSegments.isEmpty() || cSegments.isEmpty()) return false
+
+        for (q in qSegments) {
+            for (c in cSegments) {
+                if (q == c) return true
+                val compactQ = q.replace(" ", "")
+                val compactC = c.replace(" ", "")
+                if (compactQ.length >= 3 && compactQ == compactC) return true
+
+                val qTokens = q.split(' ').filter { it.isNotBlank() }
+                val cTokens = c.split(' ').filter { it.isNotBlank() }
+                if (qTokens.isEmpty() || cTokens.isEmpty()) continue
+
+                // Single-word artist names must NOT match multi-word artist names like "Chris" vs "Chris Brown"
+                if (qTokens.size == 1 && cTokens.size == 1) {
+                    val sim = com.example.domain.model.NameSimilarity.evaluatePair(q, c)?.similarityPercent ?: 0
+                    if (sim >= 88 && minOf(q.length, c.length) >= 4) return true
+                } else if (qTokens.size >= 2 || cTokens.size >= 2) {
+                    val sim = com.example.domain.model.NameSimilarity.evaluatePair(q, c)?.similarityPercent ?: 0
+                    if (sim >= 86) return true
+                }
+            }
+        }
+        return false
     }
+
+    private fun splitArtistCredits(raw: String): List<String> {
+        if (raw.isBlank()) return emptyList()
+        return raw
+            .split(Regex("""(?i)\s*(?:,|\s+&\s+|\s+x\s+|\s*/\s*|\s+vs\.?\s+|\s+feat\.?\s+|\s+ft\.?\s+|\s+with\s+|\s+avec\s+|\s+cv\.?\s*)\s*"""))
+            .map { normalizeForMatch(it) }
+            .filter { it.isNotBlank() }
+            .distinct()
+    }
+
+    private fun normalizeForMatch(raw: String): String =
+        V3NormalizationEngine.foldForComparison(
+            V3NormalizationEngine.stripTechnicalAndPromoNoise(raw)
+                .replace(Regex("\\([^)]*\\)"), " ")
+                .replace(Regex("\\[[^]]*]"), " ")
+        )
 
     private fun extractFeatSinger(text: String): String? {
         val m = Regex("(?:feat\\.?|ft\\.?|avec|cv\\.?)\\s+([^()\\[\\]]+)", RegexOption.IGNORE_CASE).find(text)
@@ -1241,7 +1548,7 @@ class RecognitionEngine(
 
     private fun findBestAnimeTheme(themes: List<AtTheme>, clues: ParsedPathClues): AtTheme? {
         if (themes.isEmpty()) return null
-        if (clues.themeType != null && clues.themeType != AnimeThemeType.OST) {
+        if (clues.themeType == AnimeThemeType.OPENING || clues.themeType == AnimeThemeType.ENDING) {
             val wantedType = if (clues.themeType == AnimeThemeType.OPENING) "OP" else "ED"
             val matchingType = themes.filter { it.type.equals(wantedType, ignoreCase = true) }
             if (clues.themeNumber != null) {

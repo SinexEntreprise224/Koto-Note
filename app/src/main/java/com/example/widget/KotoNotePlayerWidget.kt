@@ -40,23 +40,29 @@ import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
+import androidx.media3.common.Player
 import com.example.KotoNoteApp
 import com.example.MainActivity
 import com.example.R
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 
 class KotoNotePlayerWidget : GlanceAppWidget() {
 
     companion object {
         val COMPACT_SIZE = DpSize(240.dp, 64.dp)
-        val EXPANDED_SIZE = DpSize(260.dp, 128.dp)
+        val EXPANDED_SIZE = DpSize(260.dp, 118.dp)
 
         const val EXTRA_OPEN_PLAYER = "com.example.kotonote.EXTRA_OPEN_PLAYER"
         const val EXTRA_WIDGET_ACTION = "com.example.kotonote.EXTRA_WIDGET_ACTION"
         const val ACTION_PLAY_PAUSE = "play_pause"
         const val ACTION_NEXT = "next"
         const val ACTION_PREV = "prev"
+        const val ACTION_SHUFFLE = "shuffle"
+        const val ACTION_REPEAT = "repeat"
+        const val ACTION_SEEK_BACK_10 = "seek_back_10"
+        const val ACTION_SEEK_FORWARD_10 = "seek_forward_10"
     }
 
     override val sizeMode: SizeMode = SizeMode.Responsive(setOf(COMPACT_SIZE, EXPANDED_SIZE))
@@ -86,7 +92,7 @@ private fun KotoNoteWidgetContent(
     coverBitmap: Bitmap?
 ) {
     val size = LocalSize.current
-    val isExpanded = size.height >= 110.dp
+    val isExpanded = size.height >= 104.dp
 
     val openPlayerIntent = Intent(context, MainActivity::class.java).apply {
         putExtra(KotoNotePlayerWidget.EXTRA_OPEN_PLAYER, true)
@@ -103,6 +109,29 @@ private fun KotoNoteWidgetContent(
             append(" • ")
             append(state.workTitle)
         }
+        if (state.durationMs > 0L) {
+            append(" • ")
+            append(formatWidgetMs(state.positionMs))
+            append("/")
+            append(formatWidgetMs(state.durationMs))
+        }
+    }
+
+    val shuffleIconRes = if (state.shuffleEnabled) {
+        R.drawable.ic_widget_shuffle_on
+    } else {
+        R.drawable.ic_widget_shuffle_off
+    }
+    val shuffleDesc = if (state.shuffleEnabled) {
+        "Lecture aléatoire activée"
+    } else {
+        "Lecture dans l'ordre"
+    }
+
+    val (repeatIconRes, repeatDesc) = when (state.repeatMode) {
+        Player.REPEAT_MODE_ONE -> R.drawable.ic_widget_repeat_one to "Répéter une chanson"
+        Player.REPEAT_MODE_ALL -> R.drawable.ic_widget_repeat_all to "Répéter tout"
+        else -> R.drawable.ic_widget_repeat_off to "Lecture continue"
     }
 
     Box(
@@ -110,7 +139,7 @@ private fun KotoNoteWidgetContent(
             .fillMaxSize()
             .background(ImageProvider(R.drawable.widget_bg_fallback))
             .cornerRadius(R.dimen.widget_bg_radius)
-            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .padding(horizontal = 10.dp, vertical = 8.dp)
     ) {
         if (isExpanded) {
             Column(
@@ -123,15 +152,15 @@ private fun KotoNoteWidgetContent(
                         .clickable(actionStartActivity(openPlayerIntent)),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    WidgetCover(coverBitmap = coverBitmap, sizeDp = 52)
-                    Spacer(GlanceModifier.width(12.dp))
+                    WidgetCover(coverBitmap = coverBitmap, sizeDp = 46)
+                    Spacer(GlanceModifier.width(10.dp))
                     Column(modifier = GlanceModifier.defaultWeight()) {
                         Text(
                             text = titleText,
                             maxLines = 1,
                             style = TextStyle(
                                 color = ColorProvider(Color(0xFFF2F4F8)),
-                                fontSize = 15.sp,
+                                fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold
                             )
                         )
@@ -141,7 +170,7 @@ private fun KotoNoteWidgetContent(
                             maxLines = 1,
                             style = TextStyle(
                                 color = ColorProvider(Color(0xFFA0A8B8)),
-                                fontSize = 12.sp
+                                fontSize = 11.sp
                             )
                         )
                     }
@@ -154,21 +183,40 @@ private fun KotoNoteWidgetContent(
 
                 Spacer(GlanceModifier.height(8.dp))
 
+                // Single-line transport row with Shuffle, Prev, -10s, Play/Pause, +10s, Next, Repeat
                 Row(
                     modifier = GlanceModifier.fillMaxWidth(),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     WidgetIconButton(
+                        iconRes = shuffleIconRes,
+                        contentDescription = shuffleDesc,
+                        buttonSizeDp = 32,
+                        iconSizeDp = 18,
+                        onClick = actionRunCallback<WidgetShuffleAction>()
+                    )
+                    Spacer(GlanceModifier.defaultWeight())
+                    WidgetIconButton(
                         iconRes = R.drawable.ic_widget_prev,
                         contentDescription = "Précédent",
+                        buttonSizeDp = 32,
+                        iconSizeDp = 19,
                         onClick = actionRunCallback<WidgetPrevAction>()
                     )
-                    Spacer(GlanceModifier.width(16.dp))
+                    Spacer(GlanceModifier.defaultWeight())
+                    WidgetIconButton(
+                        iconRes = R.drawable.ic_widget_replay_10,
+                        contentDescription = "Reculer de 10 secondes",
+                        buttonSizeDp = 32,
+                        iconSizeDp = 19,
+                        onClick = actionRunCallback<WidgetSeekBack10Action>()
+                    )
+                    Spacer(GlanceModifier.defaultWeight())
                     Box(
                         modifier = GlanceModifier
-                            .size(44.dp)
-                            .cornerRadius(22.dp)
+                            .size(38.dp)
+                            .cornerRadius(19.dp)
                             .background(ColorProvider(Color(0xFF0A84FF)))
                             .clickable(actionRunCallback<WidgetPlayPauseAction>()),
                         contentAlignment = Alignment.Center
@@ -178,76 +226,151 @@ private fun KotoNoteWidgetContent(
                                 if (state.isPlaying) R.drawable.ic_widget_pause else R.drawable.ic_widget_play
                             ),
                             contentDescription = if (state.isPlaying) "Pause" else "Lecture",
-                            modifier = GlanceModifier.size(24.dp)
+                            modifier = GlanceModifier.size(20.dp)
                         )
                     }
-                    Spacer(GlanceModifier.width(16.dp))
+                    Spacer(GlanceModifier.defaultWeight())
+                    WidgetIconButton(
+                        iconRes = R.drawable.ic_widget_forward_10,
+                        contentDescription = "Avancer de 10 secondes",
+                        buttonSizeDp = 32,
+                        iconSizeDp = 19,
+                        onClick = actionRunCallback<WidgetSeekForward10Action>()
+                    )
+                    Spacer(GlanceModifier.defaultWeight())
                     WidgetIconButton(
                         iconRes = R.drawable.ic_widget_next,
                         contentDescription = "Suivant",
+                        buttonSizeDp = 32,
+                        iconSizeDp = 19,
                         onClick = actionRunCallback<WidgetNextAction>()
+                    )
+                    Spacer(GlanceModifier.defaultWeight())
+                    WidgetIconButton(
+                        iconRes = repeatIconRes,
+                        contentDescription = repeatDesc,
+                        buttonSizeDp = 32,
+                        iconSizeDp = 18,
+                        onClick = actionRunCallback<WidgetRepeatAction>()
                     )
                 }
             }
         } else {
-            Row(
+            Column(
                 modifier = GlanceModifier.fillMaxSize(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(
-                    modifier = GlanceModifier
-                        .defaultWeight()
-                        .clickable(actionStartActivity(openPlayerIntent)),
+                    modifier = GlanceModifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    WidgetCover(coverBitmap = coverBitmap, sizeDp = 44)
-                    Spacer(GlanceModifier.width(10.dp))
-                    Column(modifier = GlanceModifier.defaultWeight()) {
-                        Text(
-                            text = titleText,
-                            maxLines = 1,
-                            style = TextStyle(
-                                color = ColorProvider(Color(0xFFF2F4F8)),
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Bold
+                    Row(
+                        modifier = GlanceModifier
+                            .defaultWeight()
+                            .clickable(actionStartActivity(openPlayerIntent)),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        WidgetCover(coverBitmap = coverBitmap, sizeDp = 30)
+                        Spacer(GlanceModifier.width(8.dp))
+                        Column(modifier = GlanceModifier.defaultWeight()) {
+                            Text(
+                                text = titleText,
+                                maxLines = 1,
+                                style = TextStyle(
+                                    color = ColorProvider(Color(0xFFF2F4F8)),
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
                             )
-                        )
-                        Text(
-                            text = subtitleText,
-                            maxLines = 1,
-                            style = TextStyle(
-                                color = ColorProvider(Color(0xFFA0A8B8)),
-                                fontSize = 11.sp
+                            Text(
+                                text = state.artist.ifBlank { "Bibliothèque locale" },
+                                maxLines = 1,
+                                style = TextStyle(
+                                    color = ColorProvider(Color(0xFFA0A8B8)),
+                                    fontSize = 10.sp
+                                )
                             )
-                        )
+                        }
                     }
-                }
-                WidgetIconButton(
-                    iconRes = R.drawable.ic_widget_prev,
-                    contentDescription = "Précédent",
-                    onClick = actionRunCallback<WidgetPrevAction>()
-                )
-                Box(
-                    modifier = GlanceModifier
-                        .size(40.dp)
-                        .cornerRadius(20.dp)
-                        .background(ColorProvider(Color(0xFF0A84FF)))
-                        .clickable(actionRunCallback<WidgetPlayPauseAction>()),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Image(
-                        provider = ImageProvider(
-                            if (state.isPlaying) R.drawable.ic_widget_pause else R.drawable.ic_widget_play
-                        ),
-                        contentDescription = if (state.isPlaying) "Pause" else "Lecture",
-                        modifier = GlanceModifier.size(22.dp)
+                    WidgetIconButton(
+                        iconRes = shuffleIconRes,
+                        contentDescription = shuffleDesc,
+                        buttonSizeDp = 32,
+                        iconSizeDp = 17,
+                        onClick = actionRunCallback<WidgetShuffleAction>()
+                    )
+                    WidgetIconButton(
+                        iconRes = repeatIconRes,
+                        contentDescription = repeatDesc,
+                        buttonSizeDp = 32,
+                        iconSizeDp = 17,
+                        onClick = actionRunCallback<WidgetRepeatAction>()
+                    )
+                    WidgetIconButton(
+                        iconRes = if (state.isFavorite) R.drawable.ic_widget_fav_filled else R.drawable.ic_widget_fav_border,
+                        contentDescription = if (state.isFavorite) "Retirer des favoris" else "Ajouter aux favoris",
+                        buttonSizeDp = 32,
+                        iconSizeDp = 17,
+                        onClick = actionRunCallback<WidgetFavoriteAction>()
                     )
                 }
-                WidgetIconButton(
-                    iconRes = R.drawable.ic_widget_next,
-                    contentDescription = "Suivant",
-                    onClick = actionRunCallback<WidgetNextAction>()
-                )
+
+                Spacer(GlanceModifier.height(4.dp))
+
+                Row(
+                    modifier = GlanceModifier.fillMaxWidth(),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    WidgetIconButton(
+                        iconRes = R.drawable.ic_widget_prev,
+                        contentDescription = "Précédent",
+                        buttonSizeDp = 32,
+                        iconSizeDp = 18,
+                        onClick = actionRunCallback<WidgetPrevAction>()
+                    )
+                    Spacer(GlanceModifier.defaultWeight())
+                    WidgetIconButton(
+                        iconRes = R.drawable.ic_widget_replay_10,
+                        contentDescription = "Reculer de 10 secondes",
+                        buttonSizeDp = 32,
+                        iconSizeDp = 18,
+                        onClick = actionRunCallback<WidgetSeekBack10Action>()
+                    )
+                    Spacer(GlanceModifier.defaultWeight())
+                    Box(
+                        modifier = GlanceModifier
+                            .size(34.dp)
+                            .cornerRadius(17.dp)
+                            .background(ColorProvider(Color(0xFF0A84FF)))
+                            .clickable(actionRunCallback<WidgetPlayPauseAction>()),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Image(
+                            provider = ImageProvider(
+                                if (state.isPlaying) R.drawable.ic_widget_pause else R.drawable.ic_widget_play
+                            ),
+                            contentDescription = if (state.isPlaying) "Pause" else "Lecture",
+                            modifier = GlanceModifier.size(18.dp)
+                        )
+                    }
+                    Spacer(GlanceModifier.defaultWeight())
+                    WidgetIconButton(
+                        iconRes = R.drawable.ic_widget_forward_10,
+                        contentDescription = "Avancer de 10 secondes",
+                        buttonSizeDp = 32,
+                        iconSizeDp = 18,
+                        onClick = actionRunCallback<WidgetSeekForward10Action>()
+                    )
+                    Spacer(GlanceModifier.defaultWeight())
+                    WidgetIconButton(
+                        iconRes = R.drawable.ic_widget_next,
+                        contentDescription = "Suivant",
+                        buttonSizeDp = 32,
+                        iconSizeDp = 18,
+                        onClick = actionRunCallback<WidgetNextAction>()
+                    )
+                }
             }
         }
     }
@@ -258,7 +381,7 @@ private fun WidgetCover(coverBitmap: Bitmap?, sizeDp: Int) {
     Box(
         modifier = GlanceModifier
             .size(sizeDp.dp)
-            .cornerRadius(12.dp)
+            .cornerRadius(10.dp)
             .background(ColorProvider(Color(0xFF1E222A))),
         contentAlignment = Alignment.Center
     ) {
@@ -269,7 +392,7 @@ private fun WidgetCover(coverBitmap: Bitmap?, sizeDp: Int) {
                 contentScale = ContentScale.Crop,
                 modifier = GlanceModifier
                     .fillMaxSize()
-                    .cornerRadius(12.dp)
+                    .cornerRadius(10.dp)
             )
         } else {
             Image(
@@ -285,21 +408,30 @@ private fun WidgetCover(coverBitmap: Bitmap?, sizeDp: Int) {
 private fun WidgetIconButton(
     iconRes: Int,
     contentDescription: String,
-    onClick: androidx.glance.action.Action
+    onClick: androidx.glance.action.Action,
+    buttonSizeDp: Int = 36,
+    iconSizeDp: Int = 20
 ) {
     Box(
         modifier = GlanceModifier
-            .size(40.dp)
-            .cornerRadius(20.dp)
+            .size(buttonSizeDp.dp)
+            .cornerRadius((buttonSizeDp / 2).dp)
             .clickable(onClick),
         contentAlignment = Alignment.Center
     ) {
         Image(
             provider = ImageProvider(iconRes),
             contentDescription = contentDescription,
-            modifier = GlanceModifier.size(22.dp)
+            modifier = GlanceModifier.size(iconSizeDp.dp)
         )
     }
+}
+
+private fun formatWidgetMs(ms: Long): String {
+    val totalSec = (ms / 1000L).coerceAtLeast(0L)
+    val min = totalSec / 60L
+    val sec = totalSec % 60L
+    return "%02d:%02d".format(min, sec)
 }
 
 private fun launchPlayerFromWidget(context: Context, action: String) {
@@ -313,6 +445,43 @@ private fun launchPlayerFromWidget(context: Context, action: String) {
     context.startActivity(intent)
 }
 
+private suspend fun ensureActivePlaybackSession(app: KotoNoteApp): Boolean {
+    app.playerController.ensureConnected()
+    val hasTrack = withContext(Dispatchers.Main) {
+        app.playerController.uiState.value.currentTrack != null
+    }
+    if (hasTrack) return true
+
+    val prefs = runCatching { app.appPreferencesDataStore.getCurrent().playback }.getOrNull()
+    val queue = runCatching { app.repository.queueFlow.first().map { it.track } }.getOrDefault(emptyList())
+    val pool = queue.ifEmpty {
+        runCatching { app.repository.activeTracksFlow.first() }.getOrDefault(emptyList())
+    }
+    if (pool.isEmpty()) return false
+
+    val savedState = runCatching { WidgetSyncManager.readState(app) }.getOrNull()
+    val targetId = prefs?.lastTrackId ?: savedState?.trackId
+    val startIndex = targetId?.let { id -> pool.indexOfFirst { it.id == id } }?.takeIf { it >= 0 } ?: 0
+
+    withContext(Dispatchers.Main) {
+        if (prefs != null) {
+            app.playerController.restorePersistedPlaybackState(
+                tracks = pool,
+                shuffleEnabled = prefs.shuffleEnabled,
+                repeatMode = prefs.repeatMode,
+                playbackSpeed = prefs.playbackSpeed,
+                lastTrackId = pool[startIndex].id,
+                lastPositionMs = prefs.lastPositionMs
+            )
+        } else {
+            app.playerController.playTracks(pool, startIndex)
+        }
+    }
+    return withContext(Dispatchers.Main) {
+        app.playerController.uiState.value.currentTrack != null
+    }
+}
+
 class WidgetPlayPauseAction : ActionCallback {
     override suspend fun onAction(
         context: Context,
@@ -320,10 +489,7 @@ class WidgetPlayPauseAction : ActionCallback {
         parameters: ActionParameters
     ) {
         val app = context.applicationContext as? KotoNoteApp ?: return
-        val active = withContext(Dispatchers.Main) {
-            app.playerController.uiState.value.currentTrack != null
-        }
-        if (active) {
+        if (ensureActivePlaybackSession(app)) {
             withContext(Dispatchers.Main) {
                 app.playerController.togglePlayPause()
             }
@@ -341,10 +507,7 @@ class WidgetNextAction : ActionCallback {
         parameters: ActionParameters
     ) {
         val app = context.applicationContext as? KotoNoteApp ?: return
-        val active = withContext(Dispatchers.Main) {
-            app.playerController.uiState.value.currentTrack != null
-        }
-        if (active) {
+        if (ensureActivePlaybackSession(app)) {
             withContext(Dispatchers.Main) {
                 app.playerController.skipNext()
             }
@@ -362,10 +525,7 @@ class WidgetPrevAction : ActionCallback {
         parameters: ActionParameters
     ) {
         val app = context.applicationContext as? KotoNoteApp ?: return
-        val active = withContext(Dispatchers.Main) {
-            app.playerController.uiState.value.currentTrack != null
-        }
-        if (active) {
+        if (ensureActivePlaybackSession(app)) {
             withContext(Dispatchers.Main) {
                 app.playerController.skipPrevious()
             }
@@ -373,6 +533,88 @@ class WidgetPrevAction : ActionCallback {
         } else {
             launchPlayerFromWidget(context, KotoNotePlayerWidget.ACTION_PREV)
         }
+    }
+}
+
+class WidgetSeekBack10Action : ActionCallback {
+    override suspend fun onAction(
+        context: Context,
+        glanceId: GlanceId,
+        parameters: ActionParameters
+    ) {
+        val app = context.applicationContext as? KotoNoteApp ?: return
+        if (ensureActivePlaybackSession(app)) {
+            withContext(Dispatchers.Main) {
+                app.playerController.seekBack10s()
+            }
+            WidgetSyncManager.syncFromApp(context)
+        } else {
+            launchPlayerFromWidget(context, KotoNotePlayerWidget.ACTION_SEEK_BACK_10)
+        }
+    }
+}
+
+class WidgetSeekForward10Action : ActionCallback {
+    override suspend fun onAction(
+        context: Context,
+        glanceId: GlanceId,
+        parameters: ActionParameters
+    ) {
+        val app = context.applicationContext as? KotoNoteApp ?: return
+        if (ensureActivePlaybackSession(app)) {
+            withContext(Dispatchers.Main) {
+                app.playerController.seekForward10s()
+            }
+            WidgetSyncManager.syncFromApp(context)
+        } else {
+            launchPlayerFromWidget(context, KotoNotePlayerWidget.ACTION_SEEK_FORWARD_10)
+        }
+    }
+}
+
+class WidgetShuffleAction : ActionCallback {
+    override suspend fun onAction(
+        context: Context,
+        glanceId: GlanceId,
+        parameters: ActionParameters
+    ) {
+        val app = context.applicationContext as? KotoNoteApp ?: return
+        app.playerController.ensureConnected()
+        val prefs = runCatching { app.appPreferencesDataStore.getCurrent().playback }.getOrNull()
+        withContext(Dispatchers.Main) {
+            if (prefs != null) {
+                app.playerController.syncModesIfUninitialized(
+                    shuffleEnabled = prefs.shuffleEnabled,
+                    repeatMode = prefs.repeatMode,
+                    playbackSpeed = prefs.playbackSpeed
+                )
+            }
+            app.playerController.toggleShuffle()
+        }
+        WidgetSyncManager.syncFromApp(context)
+    }
+}
+
+class WidgetRepeatAction : ActionCallback {
+    override suspend fun onAction(
+        context: Context,
+        glanceId: GlanceId,
+        parameters: ActionParameters
+    ) {
+        val app = context.applicationContext as? KotoNoteApp ?: return
+        app.playerController.ensureConnected()
+        val prefs = runCatching { app.appPreferencesDataStore.getCurrent().playback }.getOrNull()
+        withContext(Dispatchers.Main) {
+            if (prefs != null) {
+                app.playerController.syncModesIfUninitialized(
+                    shuffleEnabled = prefs.shuffleEnabled,
+                    repeatMode = prefs.repeatMode,
+                    playbackSpeed = prefs.playbackSpeed
+                )
+            }
+            app.playerController.cycleRepeatMode()
+        }
+        WidgetSyncManager.syncFromApp(context)
     }
 }
 

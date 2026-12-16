@@ -57,6 +57,8 @@ import com.example.ui.theme.SpaceGroteskFamily
 import com.example.ui.theme.VinylAmber
 import kotlinx.coroutines.delay
 
+private val SPLIT_WHITESPACE_REGEX = Regex("\\s+")
+
 fun LyricsFontPreset.toFontFamily(): FontFamily = when (this) {
     LyricsFontPreset.MODERNE -> OutfitFontFamily
     LyricsFontPreset.EDITORIAL -> LoraFontFamily
@@ -68,7 +70,7 @@ fun LyricsFontPreset.toFontFamily(): FontFamily = when (this) {
 
 private fun resolveLineWords(line: LrcLine, nextLineTimestampMs: Long?): List<LrcWord> {
     if (line.words.isNotEmpty()) return line.words
-    val tokens = line.text.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+    val tokens = line.text.trim().split(SPLIT_WHITESPACE_REGEX).filter { it.isNotEmpty() }
     if (tokens.isEmpty()) return emptyList()
     val startMs = line.timestampMs.coerceAtLeast(0L)
     val endMs = (line.endTimestampMs ?: nextLineTimestampMs ?: (startMs + (tokens.size * 450L).coerceIn(1800L, 5200L)))
@@ -124,17 +126,58 @@ fun SmoothKaraokeLyricLine(
         Arrangement.spacedBy(6.dp, Alignment.Start)
     }
 
-    val containerBg by animateColorAsState(
-        targetValue = if (isActive && appearance.highlightStyle == LyricsHighlightStyle.GLOW_PULSE) {
-            activeColor.copy(alpha = 0.10f)
-        } else {
-            Color.Transparent
-        },
-        label = "karaokeLineBg"
-    )
+    val containerBg = if (isActive && appearance.highlightStyle == LyricsHighlightStyle.GLOW_PULSE) {
+        activeColor.copy(alpha = 0.10f)
+    } else {
+        Color.Transparent
+    }
 
     val words = remember(line, nextLineTimestampMs) {
         resolveLineWords(line, nextLineTimestampMs)
+    }
+
+    val inactiveOrStaticStyle = remember(fontFamily, appearance.fontSizeSp, lineHeight, fontWeight, isActive, isPast, activeColor, pastColor, upcomingColor, lineAlign) {
+        TextStyle(
+            fontFamily = fontFamily,
+            fontSize = if (isActive) fontSize else (appearance.fontSizeSp * 0.90f).coerceIn(13f, 28f).sp,
+            lineHeight = lineHeight,
+            fontWeight = fontWeight,
+            color = when {
+                isActive -> activeColor
+                isPast -> pastColor
+                else -> upcomingColor
+            },
+            textAlign = lineAlign
+        )
+    }
+
+    val upcomingWordStyle = remember(fontFamily, fontSize, lineHeight, fontWeight, upcomingColor) {
+        TextStyle(
+            fontFamily = fontFamily,
+            fontSize = fontSize,
+            lineHeight = lineHeight,
+            fontWeight = fontWeight,
+            color = upcomingColor
+        )
+    }
+    val completedWordStyle = remember(fontFamily, fontSize, lineHeight, fontWeight, activeColor) {
+        TextStyle(
+            fontFamily = fontFamily,
+            fontSize = fontSize,
+            lineHeight = lineHeight,
+            fontWeight = fontWeight,
+            color = activeColor
+        )
+    }
+    val completedGlowWordStyle = remember(fontFamily, fontSize, lineHeight, fontWeight, activeColor) {
+        TextStyle(
+            fontFamily = fontFamily,
+            fontSize = fontSize,
+            lineHeight = lineHeight,
+            fontWeight = fontWeight,
+            color = activeColor,
+            shadow = Shadow(color = VinylAmber.copy(alpha = 0.4f), blurRadius = 16f)
+        )
     }
 
     Box(
@@ -148,18 +191,7 @@ fun SmoothKaraokeLyricLine(
         if (!isActive || words.isEmpty()) {
             Text(
                 text = line.text,
-                style = TextStyle(
-                    fontFamily = fontFamily,
-                    fontSize = if (isActive) fontSize else (appearance.fontSizeSp * 0.90f).coerceIn(13f, 28f).sp,
-                    lineHeight = lineHeight,
-                    fontWeight = fontWeight,
-                    color = when {
-                        isActive -> activeColor
-                        isPast -> pastColor
-                        else -> upcomingColor
-                    },
-                    textAlign = lineAlign
-                ),
+                style = inactiveOrStaticStyle,
                 modifier = Modifier.fillMaxWidth()
             )
         } else {
@@ -171,65 +203,50 @@ fun SmoothKaraokeLyricLine(
                 words.forEach { word ->
                     val span = (word.endMs - word.startMs).coerceAtLeast(80L)
                     val progress = ((positionMs - word.startMs).toFloat() / span.toFloat()).coerceIn(0f, 1f)
-                    val wordStyle = when (appearance.highlightStyle) {
-                        LyricsHighlightStyle.KARAOKE_FILL -> {
-                            when {
-                                progress <= 0.01f -> TextStyle(
+                    val wordStyle = when {
+                        progress <= 0.01f -> upcomingWordStyle
+                        progress >= 0.99f -> if (appearance.highlightStyle == LyricsHighlightStyle.GLOW_PULSE) {
+                            completedGlowWordStyle
+                        } else {
+                            completedWordStyle
+                        }
+                        else -> when (appearance.highlightStyle) {
+                            LyricsHighlightStyle.KARAOKE_FILL -> {
+                                val edgeSoft = 0.08f
+                                val p0 = (progress - edgeSoft).coerceIn(0f, 1f)
+                                val p1 = (progress + edgeSoft).coerceIn(0f, 1f)
+                                TextStyle(
                                     fontFamily = fontFamily,
                                     fontSize = fontSize,
                                     lineHeight = lineHeight,
                                     fontWeight = fontWeight,
-                                    color = upcomingColor
-                                )
-                                progress >= 0.99f -> TextStyle(
-                                    fontFamily = fontFamily,
-                                    fontSize = fontSize,
-                                    lineHeight = lineHeight,
-                                    fontWeight = fontWeight,
-                                    color = activeColor
-                                )
-                                else -> {
-                                    val edgeSoft = 0.08f
-                                    val p0 = (progress - edgeSoft).coerceIn(0f, 1f)
-                                    val p1 = (progress + edgeSoft).coerceIn(0f, 1f)
-                                    val brush = Brush.horizontalGradient(
+                                    brush = Brush.horizontalGradient(
                                         0f to activeColor,
                                         p0 to activeColor,
                                         p1 to upcomingColor,
                                         1f to upcomingColor
                                     )
-                                    TextStyle(
-                                        fontFamily = fontFamily,
-                                        fontSize = fontSize,
-                                        lineHeight = lineHeight,
-                                        fontWeight = fontWeight,
-                                        brush = brush
-                                    )
-                                }
+                                )
                             }
-                        }
-                        LyricsHighlightStyle.GLOW_PULSE -> {
-                            val blended = lerp(upcomingColor, activeColor, progress)
-                            val glowAlpha = if (progress in 0.01f..0.99f) 0.72f else if (progress >= 0.99f) 0.4f else 0f
-                            TextStyle(
-                                fontFamily = fontFamily,
-                                fontSize = fontSize,
-                                lineHeight = lineHeight,
-                                fontWeight = fontWeight,
-                                color = blended,
-                                shadow = if (glowAlpha > 0f) {
-                                    Shadow(color = VinylAmber.copy(alpha = glowAlpha), blurRadius = 16f)
-                                } else null
-                            )
-                        }
-                        LyricsHighlightStyle.MINIMAL_FOCUS -> {
-                            TextStyle(
-                                fontFamily = fontFamily,
-                                fontSize = fontSize,
-                                lineHeight = lineHeight,
-                                fontWeight = fontWeight,
-                                color = lerp(upcomingColor, activeColor, progress)
-                            )
+                            LyricsHighlightStyle.GLOW_PULSE -> {
+                                TextStyle(
+                                    fontFamily = fontFamily,
+                                    fontSize = fontSize,
+                                    lineHeight = lineHeight,
+                                    fontWeight = fontWeight,
+                                    color = lerp(upcomingColor, activeColor, progress),
+                                    shadow = Shadow(color = VinylAmber.copy(alpha = 0.72f), blurRadius = 16f)
+                                )
+                            }
+                            LyricsHighlightStyle.MINIMAL_FOCUS -> {
+                                TextStyle(
+                                    fontFamily = fontFamily,
+                                    fontSize = fontSize,
+                                    lineHeight = lineHeight,
+                                    fontWeight = fontWeight,
+                                    color = lerp(upcomingColor, activeColor, progress)
+                                )
+                            }
                         }
                     }
 

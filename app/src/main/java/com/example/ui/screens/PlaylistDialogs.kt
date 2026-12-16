@@ -71,6 +71,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -79,6 +81,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Scale
 import com.example.data.local.CatalogTrackEntity
 import com.example.data.local.PersonalPlaylistEntity
 import com.example.data.local.TrackEntity
@@ -112,9 +116,26 @@ fun ProfileCoverArt(
     cornerRadius: Dp = 14.dp,
     modifier: Modifier = Modifier
 ) {
-    val model: Any? = remember(localPath, remoteUrl) {
-        val local = localPath?.let { File(it) }?.takeIf { it.exists() }
-        local ?: remoteUrl?.takeIf { it.isNotBlank() }
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val targetPx = remember(size, density) {
+        with(density) { (size ?: 180.dp).roundToPx().coerceAtLeast(64) }
+    }
+    val cleanLocal = localPath?.takeIf { it.isNotBlank() }
+    val cleanRemote = remoteUrl?.takeIf { it.isNotBlank() }
+    val artData: Any? = remember(cleanLocal, cleanRemote) {
+        cleanLocal?.let { File(it) } ?: cleanRemote
+    }
+    var imageFailed by remember(artData) { mutableStateOf(false) }
+    val imageRequest = remember(artData, targetPx, context) {
+        artData?.let { data ->
+            ImageRequest.Builder(context)
+                .data(data)
+                .size(targetPx)
+                .scale(Scale.FILL)
+                .crossfade(false)
+                .build()
+        }
     }
 
     val sizedModifier = if (size != null) modifier.size(size) else modifier
@@ -130,11 +151,12 @@ fun ProfileCoverArt(
             ),
         contentAlignment = Alignment.Center
     ) {
-        if (model != null) {
+        if (imageRequest != null && !imageFailed) {
             AsyncImage(
-                model = model,
+                model = imageRequest,
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Crop,
+                onError = { imageFailed = true },
                 modifier = Modifier.fillMaxSize()
             )
         } else {
@@ -805,6 +827,7 @@ fun EditAnimeTrackRoleDialog(
                     listOf(
                         AnimeThemeType.OPENING to "OP",
                         AnimeThemeType.ENDING to "ED",
+                        AnimeThemeType.INSERT_SONG to "Insert",
                         AnimeThemeType.OST to "OST"
                     ).forEach { (itemRole, shortLabel) ->
                         FilterChip(
@@ -815,7 +838,7 @@ fun EditAnimeTrackRoleDialog(
                         )
                     }
                 }
-                if (role != AnimeThemeType.OST) {
+                if (role == AnimeThemeType.OPENING || role == AnimeThemeType.ENDING) {
                     OutlinedTextField(
                         value = numberText,
                         onValueChange = { v ->
@@ -836,7 +859,7 @@ fun EditAnimeTrackRoleDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    val num = if (role == AnimeThemeType.OST) null else numberText.toIntOrNull()
+                    val num = if (role == AnimeThemeType.OST || role == AnimeThemeType.INSERT_SONG) null else numberText.toIntOrNull()
                     onSave(role, num)
                 },
                 modifier = Modifier.testTag("edit_role_save_btn")
@@ -946,6 +969,7 @@ fun AddTrackToAnimeDialog(
                         listOf(
                             AnimeThemeType.OPENING to "OP",
                             AnimeThemeType.ENDING to "ED",
+                            AnimeThemeType.INSERT_SONG to "Insert",
                             AnimeThemeType.OST to "OST"
                         ).forEach { (role, shortLabel) ->
                             FilterChip(
@@ -955,7 +979,7 @@ fun AddTrackToAnimeDialog(
                                     val fid = focusedTrackId
                                     if (fid != null) {
                                         selections[fid]?.let { existing ->
-                                            val updatedNum = if (role == AnimeThemeType.OST) null else existing.themeNumber
+                                            val updatedNum = if (role == AnimeThemeType.OST || role == AnimeThemeType.INSERT_SONG) null else existing.themeNumber
                                             selections = selections + (fid to existing.copy(role = role, themeNumber = updatedNum))
                                         }
                                     }
@@ -964,7 +988,7 @@ fun AddTrackToAnimeDialog(
                                 modifier = Modifier.testTag("anime_role_chip_${shortLabel.lowercase()}")
                             )
                         }
-                        if (activeRole != AnimeThemeType.OST) {
+                        if (activeRole == AnimeThemeType.OPENING || activeRole == AnimeThemeType.ENDING) {
                             OutlinedTextField(
                                 value = numberText,
                                 onValueChange = { value ->
@@ -1003,10 +1027,12 @@ fun AddTrackToAnimeDialog(
                         } else {
                             val opCount = selections.values.count { it.role == AnimeThemeType.OPENING }
                             val edCount = selections.values.count { it.role == AnimeThemeType.ENDING }
+                            val insCount = selections.values.count { it.role == AnimeThemeType.INSERT_SONG }
                             val ostCount = selections.values.count { it.role == AnimeThemeType.OST }
                             val summary = listOfNotNull(
                                 opCount.takeIf { it > 0 }?.let { "$it OP" },
                                 edCount.takeIf { it > 0 }?.let { "$it ED" },
+                                insCount.takeIf { it > 0 }?.let { "$it Insert" },
                                 ostCount.takeIf { it > 0 }?.let { "$it OST" }
                             ).joinToString(" • ")
                             "${selections.size} ($summary)"
@@ -1170,6 +1196,7 @@ fun AddTrackToAnimeDialog(
                                             listOf(
                                                 AnimeThemeType.OPENING to "OP",
                                                 AnimeThemeType.ENDING to "ED",
+                                                AnimeThemeType.INSERT_SONG to "Insert",
                                                 AnimeThemeType.OST to "OST"
                                             ).forEach { (role, shortLabel) ->
                                                 val roleSelected = draft.role == role
@@ -1179,7 +1206,7 @@ fun AddTrackToAnimeDialog(
                                                     modifier = Modifier
                                                         .clip(RoundedCornerShape(999.dp))
                                                         .clickable {
-                                                            val updatedNum = if (role == AnimeThemeType.OST) null else draft.themeNumber
+                                                            val updatedNum = if (role == AnimeThemeType.OST || role == AnimeThemeType.INSERT_SONG) null else draft.themeNumber
                                                             selections = selections + (track.id to draft.copy(role = role, themeNumber = updatedNum))
                                                             focusedTrackId = track.id
                                                             activeRole = role
@@ -1187,7 +1214,7 @@ fun AddTrackToAnimeDialog(
                                                         }
                                                 ) {
                                                     Text(
-                                                        text = if (roleSelected && draft.themeNumber != null && role != AnimeThemeType.OST) {
+                                                        text = if (roleSelected && draft.themeNumber != null && (role == AnimeThemeType.OPENING || role == AnimeThemeType.ENDING)) {
                                                             "$shortLabel${draft.themeNumber}"
                                                         } else {
                                                             shortLabel
@@ -2047,6 +2074,7 @@ fun CatalogAssociationPickerDialog(
     val rolePrefix = when (catalogItem.themeType) {
         AnimeThemeType.OPENING -> catalogItem.themeNumber?.let { "OP$it • " } ?: "OP • "
         AnimeThemeType.ENDING -> catalogItem.themeNumber?.let { "ED$it • " } ?: "ED • "
+        AnimeThemeType.INSERT_SONG -> "Insert • "
         AnimeThemeType.OST -> "OST • "
         null -> ""
     }

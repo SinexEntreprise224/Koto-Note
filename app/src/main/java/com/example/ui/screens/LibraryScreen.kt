@@ -71,6 +71,7 @@ import com.example.domain.model.AnimeThemeType
 import com.example.domain.model.AnimeTrackDraft
 import com.example.domain.model.ArtistPlaylistGroup
 import com.example.domain.model.CatalogOwnerType
+import com.example.domain.model.FolderGroup
 import com.example.domain.model.IdentificationFilter
 import com.example.domain.model.ProbableEntityDuplicate
 import com.example.domain.model.ScrollPositionState
@@ -94,15 +95,6 @@ import com.example.ui.components.rememberPersistedLazyListState
 import com.example.ui.components.sortTracksByOption
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
-
-private data class FolderGroup(
-    val rawPath: String,
-    val name: String,
-    val displayPath: String,
-    val latestTimestampSec: Long,
-    val tracks: List<TrackEntity>,
-    val sampleTrack: TrackEntity?
-)
 
 @Composable
 fun LibraryScreen(
@@ -198,6 +190,10 @@ fun LibraryScreen(
     onOpenWork: ((String, WorkCategory?) -> Unit)? = null,
     savedScrollPositions: Map<String, ScrollPositionState> = emptyMap(),
     onSaveScroll: (String, Int, Int) -> Unit = { _, _, _ -> },
+    personalPlaylistTrackCounts: Map<Long, Int> = emptyMap(),
+    onPlayAllPersonalPlaylists: (() -> Unit)? = null,
+    precomputedSortedTracks: List<TrackEntity>? = null,
+    precomputedFolderGroups: List<FolderGroup>? = null,
     modifier: Modifier = Modifier
 ) {
     var playlistTargetTrack by remember { mutableStateOf<TrackEntity?>(null) }
@@ -259,45 +255,62 @@ fun LibraryScreen(
 
     val scope = rememberCoroutineScope()
 
-    val sortedTracks = remember(tracks, trackSortOption, identificationFilter) {
-        val filtered = tracks.filter { it.matchesIdentificationFilter(identificationFilter) }
-        sortTracksByOption(filtered, trackSortOption)
+    val usePrecomputedTracks = precomputedSortedTracks != null &&
+        trackSortOption == (persistedTrackSortOption ?: SortOption.A_TO_Z) &&
+        identificationFilter == (persistedIdentificationFilter ?: IdentificationFilter.ALL)
+
+    val sortedTracks = if (usePrecomputedTracks) {
+        precomputedSortedTracks!!
+    } else {
+        remember(tracks, trackSortOption, identificationFilter) {
+            val filtered = tracks.filter { it.matchesIdentificationFilter(identificationFilter) }
+            sortTracksByOption(filtered, trackSortOption)
+        }
     }
 
-    val folderGroups = remember(allLibraryTracks, searchQuery, folderSortOption, trackSortOption, identificationFilter) {
-        val q = searchQuery.trim().lowercase()
-        val grouped = allLibraryTracks
-            .groupBy { it.folderPath }
-            .mapNotNull { (rawPath, list) ->
-                val filteredList = list.filter { it.matchesIdentificationFilter(identificationFilter) }
-                if (identificationFilter != IdentificationFilter.ALL && filteredList.isEmpty()) {
-                    null
-                } else {
-                    val name = folderDisplayName(rawPath)
-                    val displayPath = formatDisplayFolderPath(rawPath)
-                    val sample = filteredList.firstOrNull { !it.artworkLocalPath.isNullOrBlank() || !it.artworkRemoteUrl.isNullOrBlank() }
-                        ?: filteredList.firstOrNull()
-                    val latestTs = filteredList.maxOfOrNull { maxOf(it.dateModifiedSec, it.addedAt / 1000L) } ?: 0L
-                    FolderGroup(
-                        rawPath = rawPath,
-                        name = name,
-                        displayPath = displayPath,
-                        latestTimestampSec = latestTs,
-                        tracks = sortTracksByOption(filteredList, trackSortOption),
-                        sampleTrack = sample
-                    )
+    val usePrecomputedFolders = precomputedFolderGroups != null &&
+        folderSortOption == (persistedFolderSortOption ?: SortOption.A_TO_Z) &&
+        trackSortOption == (persistedTrackSortOption ?: SortOption.A_TO_Z) &&
+        identificationFilter == (persistedIdentificationFilter ?: IdentificationFilter.ALL)
+
+    val folderGroups = if (usePrecomputedFolders) {
+        precomputedFolderGroups!!
+    } else {
+        remember(allLibraryTracks, searchQuery, folderSortOption, trackSortOption, identificationFilter) {
+            val q = searchQuery.trim().lowercase()
+            val grouped = allLibraryTracks
+                .groupBy { it.folderPath }
+                .mapNotNull { (rawPath, list) ->
+                    val filteredList = list.filter { it.matchesIdentificationFilter(identificationFilter) }
+                    if (identificationFilter != IdentificationFilter.ALL && filteredList.isEmpty()) {
+                        null
+                    } else {
+                        val name = folderDisplayName(rawPath)
+                        val displayPath = formatDisplayFolderPath(rawPath)
+                        val sample = filteredList.firstOrNull { !it.artworkLocalPath.isNullOrBlank() || !it.artworkRemoteUrl.isNullOrBlank() }
+                            ?: filteredList.firstOrNull()
+                        val latestTs = filteredList.maxOfOrNull { maxOf(it.dateModifiedSec, it.addedAt / 1000L) } ?: 0L
+                        FolderGroup(
+                            rawPath = rawPath,
+                            name = name,
+                            displayPath = displayPath,
+                            latestTimestampSec = latestTs,
+                            tracks = sortTracksByOption(filteredList, trackSortOption),
+                            sampleTrack = sample
+                        )
+                    }
                 }
+                .filter { g ->
+                    q.isEmpty() || g.name.lowercase().contains(q) || g.displayPath.lowercase().contains(q)
+                }
+            when (folderSortOption) {
+                SortOption.A_TO_Z -> grouped.sortedBy { it.name.lowercase() }
+                SortOption.Z_TO_A -> grouped.sortedByDescending { it.name.lowercase() }
+                SortOption.RECENT_FIRST -> grouped.sortedWith(
+                    compareByDescending<FolderGroup> { it.latestTimestampSec }
+                        .thenBy { it.name.lowercase() }
+                )
             }
-            .filter { g ->
-                q.isEmpty() || g.name.lowercase().contains(q) || g.displayPath.lowercase().contains(q)
-            }
-        when (folderSortOption) {
-            SortOption.A_TO_Z -> grouped.sortedBy { it.name.lowercase() }
-            SortOption.Z_TO_A -> grouped.sortedByDescending { it.name.lowercase() }
-            SortOption.RECENT_FIRST -> grouped.sortedWith(
-                compareByDescending<FolderGroup> { it.latestTimestampSec }
-                    .thenBy { it.name.lowercase() }
-            )
         }
     }
 
@@ -460,7 +473,9 @@ fun LibraryScreen(
                         onOpenArtist = onOpenArtist,
                         onOpenWork = onOpenWork,
                         savedScrollPositions = savedScrollPositions,
-                        onSaveScroll = onSaveScroll
+                        onSaveScroll = onSaveScroll,
+                        personalPlaylistTrackCounts = personalPlaylistTrackCounts,
+                        onPlayAllPersonalPlaylists = onPlayAllPersonalPlaylists
                     )
                 }
 
@@ -525,7 +540,11 @@ fun LibraryScreen(
                                 contentPadding = PaddingValues(top = 4.dp, bottom = 104.dp, end = 24.dp),
                                 modifier = Modifier.fillMaxSize()
                             ) {
-                                itemsIndexed(activeFolderGroup.tracks, key = { _, t -> t.id }) { index, track ->
+                                itemsIndexed(
+                                    items = activeFolderGroup.tracks,
+                                    key = { _, t -> t.id },
+                                    contentType = { _, _ -> "track_row" }
+                                ) { index, track ->
                                     TrackListRow(
                                         track = track,
                                         isPlayingNow = track.id == currentPlayingId,
@@ -634,7 +653,11 @@ fun LibraryScreen(
                                     contentPadding = PaddingValues(top = 4.dp, bottom = 104.dp, end = 24.dp),
                                     modifier = Modifier.fillMaxSize()
                                 ) {
-                                    itemsIndexed(folderGroups, key = { _, g -> g.rawPath }) { _, group ->
+                                    itemsIndexed(
+                                        items = folderGroups,
+                                        key = { _, g -> g.rawPath },
+                                        contentType = { _, _ -> "folder_row" }
+                                    ) { _, group ->
                                         FolderRowItem(
                                             group = group,
                                             onClick = { selectedFolderPath = group.rawPath },
@@ -822,7 +845,11 @@ fun LibraryScreen(
                                 contentPadding = PaddingValues(bottom = 104.dp, end = 26.dp),
                                 modifier = Modifier.fillMaxSize()
                             ) {
-                                itemsIndexed(sortedTracks, key = { _, t -> t.id }) { index, track ->
+                                itemsIndexed(
+                                    items = sortedTracks,
+                                    key = { _, t -> t.id },
+                                    contentType = { _, _ -> "track_row" }
+                                ) { index, track ->
                                     TrackListRow(
                                         track = track,
                                         isPlayingNow = track.id == currentPlayingId,

@@ -122,6 +122,10 @@ class ExampleRobolectricTest {
     KotoNoteDatabase.MIGRATION_5_6.migrate(db)
     KotoNoteDatabase.MIGRATION_6_7.migrate(db)
     KotoNoteDatabase.MIGRATION_6_7.migrate(db)
+    KotoNoteDatabase.MIGRATION_7_8.migrate(db)
+    KotoNoteDatabase.MIGRATION_7_8.migrate(db)
+    KotoNoteDatabase.MIGRATION_8_9.migrate(db)
+    KotoNoteDatabase.MIGRATION_8_9.migrate(db)
     db.query("SELECT * FROM excluded_tracks").use { cursor ->
       assertEquals(0, cursor.count)
     }
@@ -131,7 +135,16 @@ class ExampleRobolectricTest {
     db.query("SELECT playCount, lastPlayedAt, totalListeningMs FROM tracks").use { cursor ->
       assertEquals(0, cursor.count)
     }
+    db.query("SELECT versionTag, featuredArtists, composer, albumArtist, grouping, trackNumberTag, discNumberTag, metadataSource, filenameSource, manualOverrideFields, rejectedSourcesJson, resolvedFieldSourcesJson FROM tracks").use { cursor ->
+      assertEquals(0, cursor.count)
+    }
     db.query("SELECT * FROM catalog_tracks").use { cursor ->
+      assertEquals(0, cursor.count)
+    }
+    db.query("SELECT cachedProbableDuplicatesJson FROM maintenance_checkpoints").use { cursor ->
+      assertEquals(0, cursor.count)
+    }
+    db.query("SELECT * FROM internal_conflict_audit").use { cursor ->
       assertEquals(0, cursor.count)
     }
     db.close()

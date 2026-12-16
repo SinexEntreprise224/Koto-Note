@@ -49,6 +49,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.example.domain.model.LyricsAppearanceConfig
+import com.example.domain.model.MaintenanceStatusSnapshot
 import com.example.domain.model.RecognitionMode
 import com.example.domain.model.ScrollPositionState
 import com.example.domain.model.SleepScheduleConfig
@@ -78,6 +79,9 @@ fun SettingsScreen(
     onOpenStatistics: () -> Unit = {},
     onRefreshWidget: () -> Unit = {},
     onResetListeningStats: () -> Unit = {},
+    maintenanceStatus: MaintenanceStatusSnapshot = MaintenanceStatusSnapshot(),
+    onUpdateMaintenanceGuards: (respectThermalGuard: Boolean, minBatteryPercent: Int) -> Unit = { _, _ -> },
+    onTriggerMaintenanceNowIfReady: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var enabled by remember(sleepConfig) { mutableStateOf(sleepConfig.enabled) }
@@ -263,6 +267,62 @@ fun SettingsScreen(
                                     onSaveSleepSchedule(enabled, startHour, startMinute, endHour, endMinute, requireWifi, requireCharging)
                                 }
                             )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Protection batterie & température", style = MaterialTheme.typography.bodyLarge)
+                                Text(
+                                    "Suspend la maintenance si batterie < ${sleepConfig.minBatteryPercent}% ou chauffe détectée.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = sleepConfig.respectThermalGuard,
+                                onCheckedChange = {
+                                    onUpdateMaintenanceGuards(it, sleepConfig.minBatteryPercent)
+                                },
+                                modifier = Modifier.testTag("maintenance_thermal_guard_switch")
+                            )
+                        }
+
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                val phaseLabel = if (maintenanceStatus.activePhase != com.example.domain.model.MaintenancePhase.IDLE) {
+                                    "Phase : ${maintenanceStatus.activePhase.labelFr} (${maintenanceStatus.processedInRun} traités)"
+                                } else {
+                                    val readyText = if (maintenanceStatus.deviceReady) "Prêt" else "En veille"
+                                    "Maintenance : En attente ($readyText)"
+                                }
+                                Text(
+                                    text = phaseLabel,
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                                Text(
+                                    text = maintenanceStatus.blockReason ?: sleepConfig.lastRunSummary,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                OutlinedButton(
+                                    onClick = onTriggerMaintenanceNowIfReady,
+                                    shape = RoundedCornerShape(999.dp),
+                                    modifier = Modifier.testTag("settings_check_maintenance_btn")
+                                ) {
+                                    Text("Vérifier / Lancer si prêt")
+                                }
+                            }
                         }
                     }
                 }

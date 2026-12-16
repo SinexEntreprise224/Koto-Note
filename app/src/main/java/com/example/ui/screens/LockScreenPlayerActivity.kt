@@ -33,9 +33,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.RepeatOne
+import androidx.compose.material.icons.rounded.Replay10
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
@@ -45,6 +49,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -60,6 +66,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -67,15 +75,21 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.media3.common.Player
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import coil.size.Scale
 import com.example.KotoNoteApp
 import com.example.MainActivity
 import com.example.data.local.TrackEntity
+import com.example.player.PlaybackProgressState
 import com.example.player.PlaybackUiState
 import com.example.ui.components.TrackCoverArt
 import com.example.ui.components.formatDurationMs
 import com.example.ui.theme.KotoNoteTheme
 import com.example.ui.theme.VinylAmber
+import com.example.widget.WidgetSyncManager
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -106,6 +120,7 @@ class LockScreenPlayerActivity : ComponentActivity() {
 
                 LockScreenPlayerContent(
                     playbackState = playbackState,
+                    progressFlow = app.playerController.progressState,
                     queueTracks = queueItems.map { it.track },
                     isFavorite = isFavorite,
                     onOpenApp = {
@@ -124,12 +139,19 @@ class LockScreenPlayerActivity : ComponentActivity() {
                         }
                     },
                     onToggleShuffle = { app.playerController.toggleShuffle() },
+                    onCycleRepeat = { app.playerController.cycleRepeatMode() },
                     onTogglePlayPause = { app.playerController.togglePlayPause() },
                     onSkipPrevious = { app.playerController.skipPrevious() },
                     onSkipNext = { app.playerController.skipNext() },
+                    onSeekBack10s = { app.playerController.seekBack10s() },
+                    onSeekForward10s = { app.playerController.seekForward10s() },
+                    onSeekTo = { app.playerController.seekTo(it) },
                     onToggleFavorite = {
                         track?.let { t ->
-                            scope.launch { app.repository.toggleFavoriteTrack(t.id) }
+                            scope.launch {
+                                app.repository.toggleFavoriteTrack(t.id)
+                                runCatching { WidgetSyncManager.syncFromApp(app) }
+                            }
                         }
                     },
                     onPlayQueueIndex = { index ->
@@ -161,19 +183,38 @@ fun LockScreenPlayerContent(
     isFavorite: Boolean,
     onOpenApp: () -> Unit,
     onToggleShuffle: () -> Unit,
+    onCycleRepeat: () -> Unit = {},
     onTogglePlayPause: () -> Unit,
     onSkipPrevious: () -> Unit,
     onSkipNext: () -> Unit,
+    onSeekBack10s: () -> Unit = {},
+    onSeekForward10s: () -> Unit = {},
+    onSeekTo: (Long) -> Unit = {},
     onToggleFavorite: () -> Unit,
-    onPlayQueueIndex: (Int) -> Unit
+    onPlayQueueIndex: (Int) -> Unit,
+    progressFlow: StateFlow<PlaybackProgressState>? = null
 ) {
     val track = playbackState.currentTrack
     var showQueueSheet by remember { mutableStateOf(false) }
     var showLyricsSheet by remember { mutableStateOf(false) }
 
-    val artModel: Any? = remember(track?.artworkLocalPath, track?.artworkRemoteUrl) {
-        val local = track?.artworkLocalPath?.let { File(it) }?.takeIf { it.exists() }
-        local ?: track?.artworkRemoteUrl
+    val context = LocalContext.current
+    val targetPx = with(LocalDensity.current) { 320.dp.roundToPx() }
+    val localPath = track?.artworkLocalPath?.takeIf { it.isNotBlank() }
+    val remoteUrl = track?.artworkRemoteUrl?.takeIf { it.isNotBlank() }
+    val artData: Any? = remember(localPath, remoteUrl) {
+        localPath?.let { File(it) } ?: remoteUrl
+    }
+    var imageFailed by remember(artData) { mutableStateOf(false) }
+    val artRequest = remember(artData, targetPx, context) {
+        artData?.let { data ->
+            ImageRequest.Builder(context)
+                .data(data)
+                .size(targetPx)
+                .scale(Scale.FILL)
+                .crossfade(false)
+                .build()
+        }
     }
 
     Box(
@@ -222,22 +263,26 @@ fun LockScreenPlayerContent(
 
             // Center large rounded artwork + title + artist
             Column(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth(0.86f)
+                        .fillMaxWidth(0.76f)
+                        .widthIn(max = 260.dp)
                         .aspectRatio(1f)
                         .clip(RoundedCornerShape(28.dp))
                         .background(Color(0xFF3E3E42)),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (artModel != null) {
+                    if (artRequest != null && !imageFailed) {
                         AsyncImage(
-                            model = artModel,
+                            model = artRequest,
                             contentDescription = track?.title ?: "Pochette",
                             contentScale = ContentScale.Crop,
+                            onError = { imageFailed = true },
                             modifier = Modifier.fillMaxSize()
                         )
                     } else {
@@ -282,52 +327,113 @@ fun LockScreenPlayerContent(
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(26.dp)
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                // Compact seek progress bar & timestamps
+                val progressSnapshot = if (progressFlow != null) {
+                    progressFlow.collectAsStateWithLifecycle().value
+                } else {
+                    PlaybackProgressState(
+                        positionMs = playbackState.positionMs,
+                        durationMs = playbackState.durationMs
+                    )
+                }
+                val posMs = progressSnapshot.positionMs
+                val rawDurMs = progressSnapshot.durationMs.takeIf { it > 0L } ?: playbackState.durationMs
+                val maxDurMs = rawDurMs.coerceAtLeast(1L)
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Slider(
+                        value = posMs.coerceIn(0L, maxDurMs).toFloat(),
+                        onValueChange = { onSeekTo(it.toLong()) },
+                        valueRange = 0f..maxDurMs.toFloat(),
+                        colors = SliderDefaults.colors(
+                            thumbColor = Color.White,
+                            activeTrackColor = VinylAmber,
+                            inactiveTrackColor = Color.White.copy(alpha = 0.24f)
+                        ),
+                        modifier = Modifier.testTag("lockscreen_seek_slider")
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = formatDurationMs(posMs),
+                            fontSize = 11.sp,
+                            color = Color.White.copy(alpha = 0.72f)
+                        )
+                        Text(
+                            text = formatDurationMs(rawDurMs),
+                            fontSize = 11.sp,
+                            color = Color.White.copy(alpha = 0.72f)
+                        )
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(
                         onClick = onSkipPrevious,
-                        modifier = Modifier
-                            .size(56.dp)
-                            .testTag("lockscreen_prev_btn")
+                        modifier = Modifier.testTag("lockscreen_prev_btn")
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.SkipPrevious,
                             contentDescription = "Précédent",
                             tint = Color.White,
-                            modifier = Modifier.size(34.dp)
+                            modifier = Modifier.size(30.dp)
+                        )
+                    }
+
+                    IconButton(
+                        onClick = onSeekBack10s,
+                        modifier = Modifier.testTag("lockscreen_seek_back_10s_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Replay10,
+                            contentDescription = "Reculer de 10 secondes",
+                            tint = Color.White,
+                            modifier = Modifier.size(26.dp)
                         )
                     }
 
                     IconButton(
                         onClick = onTogglePlayPause,
                         modifier = Modifier
-                            .size(64.dp)
+                            .size(58.dp)
                             .testTag("lockscreen_play_pause_btn")
                     ) {
                         Icon(
                             imageVector = if (playbackState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                             contentDescription = if (playbackState.isPlaying) "Pause" else "Lire",
                             tint = Color.White,
-                            modifier = Modifier.size(40.dp)
+                            modifier = Modifier.size(38.dp)
+                        )
+                    }
+
+                    IconButton(
+                        onClick = onSeekForward10s,
+                        modifier = Modifier.testTag("lockscreen_seek_forward_10s_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Forward10,
+                            contentDescription = "Avancer de 10 secondes",
+                            tint = Color.White,
+                            modifier = Modifier.size(26.dp)
                         )
                     }
 
                     IconButton(
                         onClick = onSkipNext,
-                        modifier = Modifier
-                            .size(56.dp)
-                            .testTag("lockscreen_next_btn")
+                        modifier = Modifier.testTag("lockscreen_next_btn")
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.SkipNext,
                             contentDescription = "Suivant",
                             tint = Color.White,
-                            modifier = Modifier.size(34.dp)
+                            modifier = Modifier.size(30.dp)
                         )
                     }
                 }
@@ -335,7 +441,7 @@ fun LockScreenPlayerContent(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -347,8 +453,27 @@ fun LockScreenPlayerContent(
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Shuffle,
-                            contentDescription = "Lecture aléatoire",
+                            contentDescription = if (playbackState.shuffleEnabled) "Lecture aléatoire activée" else "Lecture dans l'ordre",
                             tint = if (playbackState.shuffleEnabled) VinylAmber else Color.White.copy(alpha = 0.78f),
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+
+                    val repeatDesc = when (playbackState.repeatMode) {
+                        Player.REPEAT_MODE_ONE -> "Répéter une chanson"
+                        Player.REPEAT_MODE_ALL -> "Répéter tout"
+                        else -> "Lecture continue"
+                    }
+                    IconButton(
+                        onClick = onCycleRepeat,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("lockscreen_repeat_btn")
+                    ) {
+                        Icon(
+                            imageVector = if (playbackState.repeatMode == Player.REPEAT_MODE_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+                            contentDescription = repeatDesc,
+                            tint = if (playbackState.repeatMode != Player.REPEAT_MODE_OFF) VinylAmber else Color.White.copy(alpha = 0.78f),
                             modifier = Modifier.size(22.dp)
                         )
                     }
@@ -483,7 +608,11 @@ fun LockScreenPlayerContent(
     if (showLyricsSheet) {
         val listState = rememberLazyListState()
         val lrcLines = playbackState.parsedLrcLines
-        val activeIdx = playbackState.activeLyricIndex
+        val activeIdx = if (progressFlow != null) {
+            progressFlow.collectAsStateWithLifecycle().value.activeLyricIndex
+        } else {
+            playbackState.activeLyricIndex
+        }
 
         LaunchedEffect(activeIdx) {
             if (activeIdx >= 0 && activeIdx < lrcLines.size) {

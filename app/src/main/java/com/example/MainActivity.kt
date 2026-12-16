@@ -101,7 +101,7 @@ class MainActivity : ComponentActivity() {
                 val audioGranted = results[requiredAudioPermission()] == true || checkAudioPermission()
                 hasAudioPermission = audioGranted
                 if (audioGranted) {
-                    viewModel.scanLibrary(enrich = true)
+                    viewModel.scanLibrary(enrich = false)
                 }
             }
 
@@ -123,7 +123,7 @@ class MainActivity : ComponentActivity() {
                         ruleType = FolderRuleType.INCLUDE,
                         isSafTree = true
                     )
-                    viewModel.scanLibrary(enrich = true)
+                    viewModel.scanLibrary(enrich = false)
                 }
             }
 
@@ -204,7 +204,7 @@ class MainActivity : ComponentActivity() {
 
             LaunchedEffect(hasAudioPermission) {
                 if (hasAudioPermission) {
-                    viewModel.scanLibrary(enrich = false)
+                    viewModel.scanLibraryIfEmptyOnly()
                 }
             }
 

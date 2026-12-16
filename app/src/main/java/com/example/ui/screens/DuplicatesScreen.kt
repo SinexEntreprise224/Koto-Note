@@ -94,10 +94,6 @@ fun DuplicatesScreen(
         probableArtistDuplicates.distinctBy { it.pairKey }
     }
 
-    LaunchedEffect(Unit) {
-        onAnalyze()
-    }
-
     Column(modifier = modifier.fillMaxSize()) {
         Row(
             modifier = Modifier

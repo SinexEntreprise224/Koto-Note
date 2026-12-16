@@ -26,6 +26,12 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
 
+data class PlaybackProgressState(
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val activeLyricIndex: Int = -1
+)
+
 data class PlaybackUiState(
     val currentTrack: TrackEntity? = null,
     val isPlaying: Boolean = false,
@@ -70,8 +76,21 @@ class PlayerController(private val context: Context) {
     var onPlaybackStateSnapshotChanged: ((PlaybackUiState) -> Unit)? = null
     var onPersistPlaybackPrefs: ((Boolean, Int, Float, Long?, Long) -> Unit)? = null
 
+    companion object {
+        const val LISTENING_FLUSH_INTERVAL_MS = 30_000L
+        const val POSITION_PERSIST_INTERVAL_MS = 30_000L
+        const val WIDGET_PROGRESS_SYNC_INTERVAL_MS = 10_000L
+        const val TICKER_INTERVAL_MS = 33L
+        const val SEEK_STEP_MS = 10_000L
+    }
+
+    private var lastWidgetSyncWallMs: Long = 0L
+
     private val _uiState = MutableStateFlow(PlaybackUiState())
     val uiState: StateFlow<PlaybackUiState> = _uiState.asStateFlow()
+
+    private val _progressState = MutableStateFlow(PlaybackProgressState())
+    val progressState: StateFlow<PlaybackProgressState> = _progressState.asStateFlow()
 
     fun connect() {
         if (controllerFuture != null) return
@@ -92,6 +111,17 @@ class PlayerController(private val context: Context) {
                 ContextCompat.getMainExecutor(context)
             )
         }
+    }
+
+    suspend fun ensureConnected(timeoutMs: Long = 2_500L): MediaController? {
+        mediaController?.let { return it }
+        kotlinx.coroutines.withContext(Dispatchers.Main) { connect() }
+        val start = System.currentTimeMillis()
+        while (System.currentTimeMillis() - start < timeoutMs) {
+            mediaController?.let { return it }
+            delay(50L)
+        }
+        return mediaController
     }
 
     private fun attachListener(controller: MediaController) {
@@ -139,16 +169,29 @@ class PlayerController(private val context: Context) {
                 }
             }
 
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int
+            ) {
+                updatePositionOnce(controller)
+                if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                    onPlaybackStateSnapshotChanged?.invoke(_uiState.value)
+                }
+            }
+
             override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
                 desiredShuffleEnabled = shuffleModeEnabled
                 _uiState.update { it.copy(shuffleEnabled = shuffleModeEnabled) }
                 emitPersistPlaybackPrefs()
+                onPlaybackStateSnapshotChanged?.invoke(_uiState.value)
             }
 
             override fun onRepeatModeChanged(repeatMode: Int) {
                 desiredRepeatMode = repeatMode
                 _uiState.update { it.copy(repeatMode = repeatMode) }
                 emitPersistPlaybackPrefs()
+                onPlaybackStateSnapshotChanged?.invoke(_uiState.value)
             }
 
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
@@ -174,6 +217,20 @@ class PlayerController(private val context: Context) {
         updatePositionOnce(controller)
     }
 
+    fun syncModesIfUninitialized(shuffleEnabled: Boolean, repeatMode: Int, playbackSpeed: Float) {
+        if (hasRestoredInitialSession || mediaController != null) return
+        desiredShuffleEnabled = shuffleEnabled
+        desiredRepeatMode = repeatMode
+        desiredPlaybackSpeed = playbackSpeed.coerceIn(0.5f, 2.0f)
+        _uiState.update {
+            it.copy(
+                shuffleEnabled = desiredShuffleEnabled,
+                repeatMode = desiredRepeatMode,
+                playbackSpeed = desiredPlaybackSpeed
+            )
+        }
+    }
+
     fun restorePersistedPlaybackState(
         tracks: List<TrackEntity>,
         shuffleEnabled: Boolean,
@@ -193,6 +250,14 @@ class PlayerController(private val context: Context) {
 
         val targetTrack = lastTrackId?.let { id -> tracks.firstOrNull { it.id == id } }
         val lrcLines = LrcParser.parse(targetTrack?.syncedLyricsLrc)
+        val activeIdx = LrcParser.findActiveLineIndex(lrcLines, desiredRestorePositionMs)
+        val restoredPos = if (targetTrack != null) desiredRestorePositionMs else 0L
+        val restoredDur = targetTrack?.durationMs ?: 0L
+        _progressState.value = PlaybackProgressState(
+            positionMs = restoredPos,
+            durationMs = restoredDur,
+            activeLyricIndex = activeIdx
+        )
         _uiState.update { state ->
             if (state.currentTrack != null) {
                 state.copy(
@@ -203,13 +268,13 @@ class PlayerController(private val context: Context) {
             } else {
                 state.copy(
                     currentTrack = targetTrack,
-                    positionMs = if (targetTrack != null) desiredRestorePositionMs else 0L,
-                    durationMs = targetTrack?.durationMs ?: 0L,
+                    positionMs = restoredPos,
+                    durationMs = restoredDur,
                     shuffleEnabled = desiredShuffleEnabled,
                     repeatMode = desiredRepeatMode,
                     playbackSpeed = desiredPlaybackSpeed,
                     parsedLrcLines = lrcLines,
-                    activeLyricIndex = LrcParser.findActiveLineIndex(lrcLines, desiredRestorePositionMs)
+                    activeLyricIndex = activeIdx
                 )
             }
         }
@@ -219,6 +284,7 @@ class PlayerController(private val context: Context) {
             mc.setPlaybackSpeed(desiredPlaybackSpeed)
             applyDeferredSessionRestoreIfIdle(mc)
         }
+        onPlaybackStateSnapshotChanged?.invoke(_uiState.value)
     }
 
     private fun applyDeferredSessionRestoreIfIdle(controller: MediaController) {
@@ -234,27 +300,41 @@ class PlayerController(private val context: Context) {
         controller.prepare()
         val restoredTrack = pool[startIndex]
         val lrcLines = LrcParser.parse(restoredTrack.syncedLyricsLrc)
+        val activeIdx = LrcParser.findActiveLineIndex(lrcLines, safePos)
+        _progressState.value = PlaybackProgressState(
+            positionMs = safePos,
+            durationMs = restoredTrack.durationMs,
+            activeLyricIndex = activeIdx
+        )
         _uiState.update {
             it.copy(
                 currentTrack = restoredTrack,
                 positionMs = safePos,
                 durationMs = restoredTrack.durationMs,
                 parsedLrcLines = lrcLines,
-                activeLyricIndex = LrcParser.findActiveLineIndex(lrcLines, safePos),
+                activeLyricIndex = activeIdx,
                 errorMessage = null
             )
         }
+        onPlaybackStateSnapshotChanged?.invoke(_uiState.value)
     }
 
     private fun emitPersistPlaybackPrefs() {
         val state = _uiState.value
+        val progress = _progressState.value
+        lastPersistedPosTickMs = System.currentTimeMillis()
         onPersistPlaybackPrefs?.invoke(
             state.shuffleEnabled,
             state.repeatMode,
             state.playbackSpeed,
             state.currentTrack?.id,
-            state.positionMs
+            progress.positionMs
         )
+    }
+
+    fun flushPlaybackPersistence() {
+        flushPendingListeningDuration()
+        emitPersistPlaybackPrefs()
     }
 
     fun playTracks(tracks: List<TrackEntity>, startIndex: Int = 0) {
@@ -291,7 +371,8 @@ class PlayerController(private val context: Context) {
         currentTracksById = currentTracksById + (updated.id to updated)
         if (_uiState.value.currentTrack?.id == updated.id) {
             val lrcLines = LrcParser.parse(updated.syncedLyricsLrc)
-            val activeIdx = LrcParser.findActiveLineIndex(lrcLines, _uiState.value.positionMs)
+            val activeIdx = LrcParser.findActiveLineIndex(lrcLines, _progressState.value.positionMs)
+            _progressState.update { it.copy(activeLyricIndex = activeIdx) }
             _uiState.update {
                 it.copy(
                     currentTrack = updated,
@@ -317,6 +398,30 @@ class PlayerController(private val context: Context) {
         controller.seekTo(positionMs.coerceAtLeast(0L))
         updatePositionOnce(controller)
         emitPersistPlaybackPrefs()
+        onPlaybackStateSnapshotChanged?.invoke(_uiState.value)
+    }
+
+    fun seekBack10s() {
+        val controller = mediaController ?: return
+        val target = (controller.currentPosition - SEEK_STEP_MS).coerceAtLeast(0L)
+        controller.seekTo(target)
+        updatePositionOnce(controller)
+        emitPersistPlaybackPrefs()
+        onPlaybackStateSnapshotChanged?.invoke(_uiState.value)
+    }
+
+    fun seekForward10s() {
+        val controller = mediaController ?: return
+        val rawDur = controller.duration.takeIf { it > 0 } ?: _uiState.value.durationMs
+        val target = if (rawDur > 0L) {
+            (controller.currentPosition + SEEK_STEP_MS).coerceAtMost(rawDur)
+        } else {
+            controller.currentPosition + SEEK_STEP_MS
+        }
+        controller.seekTo(target)
+        updatePositionOnce(controller)
+        emitPersistPlaybackPrefs()
+        onPlaybackStateSnapshotChanged?.invoke(_uiState.value)
     }
 
     fun skipNext() {
@@ -338,6 +443,7 @@ class PlayerController(private val context: Context) {
         _uiState.update { it.copy(shuffleEnabled = next) }
         mediaController?.shuffleModeEnabled = next
         emitPersistPlaybackPrefs()
+        onPlaybackStateSnapshotChanged?.invoke(_uiState.value)
     }
 
     fun cycleRepeatMode() {
@@ -350,6 +456,7 @@ class PlayerController(private val context: Context) {
         _uiState.update { it.copy(repeatMode = next) }
         mediaController?.repeatMode = next
         emitPersistPlaybackPrefs()
+        onPlaybackStateSnapshotChanged?.invoke(_uiState.value)
     }
 
     fun clearError() {
@@ -453,13 +560,19 @@ class PlayerController(private val context: Context) {
         val lrcLines = LrcParser.parse(track?.syncedLyricsLrc)
         val pos = controller.currentPosition.coerceAtLeast(0L)
         val dur = controller.duration.takeIf { it > 0 } ?: track?.durationMs ?: 0L
+        val activeIdx = LrcParser.findActiveLineIndex(lrcLines, pos)
+        _progressState.value = PlaybackProgressState(
+            positionMs = pos,
+            durationMs = dur,
+            activeLyricIndex = activeIdx
+        )
         _uiState.update {
             it.copy(
                 currentTrack = track,
                 durationMs = dur,
                 positionMs = pos,
                 parsedLrcLines = lrcLines,
-                activeLyricIndex = LrcParser.findActiveLineIndex(lrcLines, pos),
+                activeLyricIndex = activeIdx,
                 errorMessage = null
             )
         }
@@ -486,7 +599,7 @@ class PlayerController(private val context: Context) {
                             }
                             accumulatedTrackPlayMs += elapsed
                             pendingListeningDeltaMs += elapsed
-                            val dur = _uiState.value.durationMs.takeIf { it > 0L } ?: activeTrack.durationMs
+                            val dur = _progressState.value.durationMs.takeIf { it > 0L } ?: activeTrack.durationMs
                             val thresholdMs = if (dur > 0L) {
                                 minOf(30_000L, (dur * 0.5).toLong().coerceAtLeast(5_000L))
                             } else {
@@ -496,17 +609,20 @@ class PlayerController(private val context: Context) {
                                 currentPlayRecorded = true
                                 onTrackEffectivePlay?.invoke(activeTrack.id)
                             }
-                            if (pendingListeningDeltaMs >= 5_000L) {
+                            if (pendingListeningDeltaMs >= LISTENING_FLUSH_INTERVAL_MS) {
                                 flushPendingListeningDuration()
                             }
                         }
-                        if (now - lastPersistedPosTickMs >= 2_500L) {
-                            lastPersistedPosTickMs = now
+                        if (now - lastPersistedPosTickMs >= POSITION_PERSIST_INTERVAL_MS) {
                             emitPersistPlaybackPrefs()
+                        }
+                        if (now - lastWidgetSyncWallMs >= WIDGET_PROGRESS_SYNC_INTERVAL_MS) {
+                            lastWidgetSyncWallMs = now
+                            onPlaybackStateSnapshotChanged?.invoke(_uiState.value)
                         }
                     }
                 }
-                delay(50L)
+                delay(TICKER_INTERVAL_MS)
             }
         }
     }
@@ -514,6 +630,7 @@ class PlayerController(private val context: Context) {
     private fun stopPositionTicker() {
         flushPendingListeningDuration()
         emitPersistPlaybackPrefs()
+        onPlaybackStateSnapshotChanged?.invoke(_uiState.value)
         positionTickerJob?.cancel()
         positionTickerJob = null
     }
@@ -522,19 +639,20 @@ class PlayerController(private val context: Context) {
         val pos = controller.currentPosition.coerceAtLeast(0L)
         val dur = controller.duration.takeIf { it > 0 } ?: _uiState.value.currentTrack?.durationMs ?: 0L
         val lines = _uiState.value.parsedLrcLines
-        _uiState.update {
-            it.copy(
+        val activeIdx = LrcParser.findActiveLineIndex(lines, pos)
+        val prev = _progressState.value
+        if (prev.positionMs != pos || prev.durationMs != dur || prev.activeLyricIndex != activeIdx) {
+            _progressState.value = PlaybackProgressState(
                 positionMs = pos,
                 durationMs = dur,
-                activeLyricIndex = LrcParser.findActiveLineIndex(lines, pos)
+                activeLyricIndex = activeIdx
             )
         }
     }
 
     private fun toMediaItem(track: TrackEntity): MediaItem {
-        val artUri = track.artworkLocalPath?.let { path ->
-            val file = File(path)
-            if (file.exists()) Uri.fromFile(file) else null
+        val artUri = track.artworkLocalPath?.takeIf { it.isNotBlank() }?.let { path ->
+            Uri.fromFile(File(path))
         }
         val metadata = MediaMetadata.Builder()
             .setTitle(track.title)

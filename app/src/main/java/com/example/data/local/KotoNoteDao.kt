@@ -11,6 +11,11 @@ import com.example.domain.model.ConfidenceStatus
 import com.example.domain.model.RecognitionMode
 import kotlinx.coroutines.flow.Flow
 
+data class PlaylistTrackCount(
+    val playlistId: Long,
+    val trackCount: Int
+)
+
 @Dao
 interface KotoNoteDao {
 
@@ -112,6 +117,17 @@ interface KotoNoteDao {
         """
     )
     suspend fun getTracksInPersonalPlaylistOnce(playlistId: Long): List<TrackEntity>
+
+    @Query(
+        """
+        SELECT ref.playlistId AS playlistId, COUNT(t.id) AS trackCount
+        FROM playlist_track_cross_ref ref
+        INNER JOIN tracks t ON t.id = ref.trackId
+        WHERE t.isHiddenFromLibrary = 0 AND t.fileMissing = 0
+        GROUP BY ref.playlistId
+        """
+    )
+    fun observePersonalPlaylistTrackCounts(): Flow<List<PlaylistTrackCount>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPersonalPlaylist(playlist: PersonalPlaylistEntity): Long
@@ -370,14 +386,14 @@ interface KotoNoteDao {
     @Query("DELETE FROM dismissed_duplicate_pairs WHERE id = :id")
     suspend fun deleteDismissedDuplicatePair(id: Long)
 
-    // Catalog Tracks (Artists, Animes OP/ED/OST, Films & Series OST)
-    @Query("SELECT * FROM catalog_tracks ORDER BY ownerType ASC, ownerKey ASC, CASE themeType WHEN 'OPENING' THEN 1 WHEN 'ENDING' THEN 2 WHEN 'OST' THEN 3 ELSE 4 END, COALESCE(themeNumber, 999) ASC, title COLLATE NOCASE ASC")
+    // Catalog Tracks (Artists, Animes OP/ED/OST/Insert, Films & Series OST)
+    @Query("SELECT * FROM catalog_tracks ORDER BY ownerType ASC, ownerKey ASC, CASE themeType WHEN 'OPENING' THEN 1 WHEN 'ENDING' THEN 2 WHEN 'INSERT_SONG' THEN 3 WHEN 'OST' THEN 4 ELSE 5 END, COALESCE(themeNumber, 999) ASC, title COLLATE NOCASE ASC")
     fun observeAllCatalogTracks(): Flow<List<CatalogTrackEntity>>
 
     @Query("SELECT * FROM catalog_tracks")
     suspend fun getAllCatalogTracksOnce(): List<CatalogTrackEntity>
 
-    @Query("SELECT * FROM catalog_tracks WHERE ownerType = :ownerType AND ownerKey = :ownerKey ORDER BY CASE themeType WHEN 'OPENING' THEN 1 WHEN 'ENDING' THEN 2 WHEN 'OST' THEN 3 ELSE 4 END, COALESCE(themeNumber, 999) ASC, title COLLATE NOCASE ASC")
+    @Query("SELECT * FROM catalog_tracks WHERE ownerType = :ownerType AND ownerKey = :ownerKey ORDER BY CASE themeType WHEN 'OPENING' THEN 1 WHEN 'ENDING' THEN 2 WHEN 'INSERT_SONG' THEN 3 WHEN 'OST' THEN 4 ELSE 5 END, COALESCE(themeNumber, 999) ASC, title COLLATE NOCASE ASC")
     suspend fun getCatalogTracksForOwnerOnce(ownerType: CatalogOwnerType, ownerKey: String): List<CatalogTrackEntity>
 
     @Query("SELECT * FROM catalog_tracks WHERE id = :id LIMIT 1")
@@ -397,4 +413,37 @@ interface KotoNoteDao {
 
     @Query("UPDATE catalog_tracks SET ownerKey = :newKey, ownerDisplayName = :newName WHERE ownerType = :ownerType AND ownerKey = :oldKey")
     suspend fun renameCatalogOwner(ownerType: CatalogOwnerType, oldKey: String, newKey: String, newName: String)
+
+    // Nocturnal Maintenance Checkpoints & Cached Duplicate Snapshot
+    @Query("SELECT * FROM maintenance_checkpoints WHERE id = 1 LIMIT 1")
+    fun observeMaintenanceCheckpoint(): Flow<MaintenanceCheckpointEntity?>
+
+    @Query("SELECT * FROM maintenance_checkpoints WHERE id = 1 LIMIT 1")
+    suspend fun getMaintenanceCheckpointOnce(): MaintenanceCheckpointEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertMaintenanceCheckpoint(checkpoint: MaintenanceCheckpointEntity)
+
+    // Internal Conflict Audit (strictly hidden / offscreen)
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertConflictAudit(entry: InternalConflictAuditEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertConflictAudits(entries: List<InternalConflictAuditEntity>)
+
+    @Query("SELECT * FROM internal_conflict_audit ORDER BY detectedAt DESC LIMIT :limit")
+    suspend fun getConflictAuditsOnce(limit: Int = 200): List<InternalConflictAuditEntity>
+
+    @Query(
+        """
+        DELETE FROM internal_conflict_audit
+        WHERE id NOT IN (
+            SELECT id FROM internal_conflict_audit ORDER BY detectedAt DESC LIMIT :keepLatest
+        )
+        """
+    )
+    suspend fun pruneOldConflictAudits(keepLatest: Int = 250)
+
+    @Query("SELECT COUNT(*) FROM tracks WHERE isHiddenFromLibrary = 0 AND fileMissing = 0")
+    suspend fun countActiveTracksOnce(): Int
 }
