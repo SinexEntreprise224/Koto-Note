@@ -618,7 +618,13 @@ class PlayerController(private val context: Context) {
                         }
                         if (now - lastWidgetSyncWallMs >= WIDGET_PROGRESS_SYNC_INTERVAL_MS) {
                             lastWidgetSyncWallMs = now
-                            onPlaybackStateSnapshotChanged?.invoke(_uiState.value)
+                            val prog = _progressState.value
+                            onPlaybackStateSnapshotChanged?.invoke(
+                                _uiState.value.copy(
+                                    positionMs = prog.positionMs,
+                                    durationMs = prog.durationMs.takeIf { it > 0L } ?: _uiState.value.durationMs
+                                )
+                            )
                         }
                     }
                 }

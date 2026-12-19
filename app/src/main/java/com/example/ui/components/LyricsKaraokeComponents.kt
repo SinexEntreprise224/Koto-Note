@@ -1,8 +1,9 @@
 package com.example.ui.components
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -91,7 +92,7 @@ private fun resolveLineWords(line: LrcLine, nextLineTimestampMs: Long?): List<Lr
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun SmoothKaraokeLyricLine(
     line: LrcLine,
@@ -101,6 +102,7 @@ fun SmoothKaraokeLyricLine(
     isPast: Boolean,
     appearance: LyricsAppearanceConfig,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val fontFamily = remember(appearance.fontPreset) { appearance.fontPreset.toFontFamily() }
@@ -185,7 +187,10 @@ fun SmoothKaraokeLyricLine(
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
             .background(containerBg)
-            .clickable(onClick = onClick)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
             .padding(horizontal = 12.dp, vertical = 6.dp)
     ) {
         if (!isActive || words.isEmpty()) {

@@ -1456,13 +1456,27 @@ class RecognitionEngine(
         val b = normalizeForMatch(candidate)
         if (a.isBlank() || b.isBlank()) return false
         if (a == b) return true
-        if ((a.length >= 4 && b.contains(a)) || (b.length >= 4 && a.contains(b))) return true
         val ta = a.split(' ').filter { it.length >= 2 }.toSet()
         val tb = b.split(' ').filter { it.length >= 2 }.toSet()
-        if (ta.isEmpty() || tb.isEmpty()) return false
+        if (ta.isEmpty() || tb.isEmpty()) {
+            val compactA = a.replace(" ", "")
+            val compactB = b.replace(" ", "")
+            return compactA.length >= 4 && compactA == compactB
+        }
+        // Single-word titles must match tightly instead of substring-matching multi-word songs (e.g. "Forever" vs "Forever Young")
+        if (ta.size == 1 && tb.size == 1) {
+            val sim = com.example.domain.model.NameSimilarity.evaluatePair(a, b)?.similarityPercent ?: 0
+            return sim >= 88
+        }
         val intersection = ta.intersect(tb).size.toDouble()
         val union = ta.union(tb).size.toDouble()
-        return (intersection / union) >= 0.5
+        val jaccard = intersection / union
+        if (jaccard >= 0.6) return true
+        if (minOf(ta.size, tb.size) >= 2 && intersection == minOf(ta.size, tb.size).toDouble() && jaccard >= 0.5) {
+            return true
+        }
+        val pairSim = com.example.domain.model.NameSimilarity.evaluatePair(a, b)?.similarityPercent ?: 0
+        return pairSim >= 86
     }
 
     private fun sanitizeArtistCandidate(

@@ -1,7 +1,10 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -51,8 +55,10 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Button
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -63,19 +69,27 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.Player
 import com.example.data.local.TrackEntity
@@ -91,7 +105,7 @@ import com.example.player.PlaybackUiState
 import com.example.ui.components.LyricsAppearanceEditor
 import com.example.ui.components.ModeBadge
 import com.example.ui.components.SmoothKaraokeLyricLine
-import com.example.ui.components.TrackCoverArt
+import com.example.ui.components.VinylTurntableArtwork
 import com.example.ui.components.formatDurationMs
 import com.example.ui.theme.ConfidenceMint
 import com.example.ui.theme.JetBrainsMonoFamily
@@ -129,6 +143,8 @@ fun PlayerScreen(
     onExportLrc: (TrackEntity) -> Unit = {},
     onExportLyrics: (TrackEntity, LyricsFormat) -> Unit = { t, _ -> onExportLrc(t) },
     onImportSyncedLyrics: (TrackEntity) -> Unit = {},
+    onEditLyricLine: (TrackEntity, Int, String, Long) -> Unit = { _, _, _, _ -> },
+    onDeleteLyricLine: (TrackEntity, Int) -> Unit = { _, _ -> },
     onOpenArtist: (String) -> Unit = {},
     onOpenWork: (String, WorkCategory?) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
@@ -214,19 +230,63 @@ fun PlayerScreen(
 
         when (effectiveTab) {
             0 -> {
-                // Main Cover + Track Details
+                val swipeThresholdPx = with(LocalDensity.current) { 78.dp.toPx() }
+                var dragOffsetX by remember(track.id) { mutableFloatStateOf(0f) }
+                val animatedOffsetX by animateFloatAsState(
+                    targetValue = dragOffsetX,
+                    animationSpec = spring(stiffness = 500f, dampingRatio = 0.78f),
+                    label = "cover_swipe_offset"
+                )
+                val previewAlpha = (abs(animatedOffsetX) / swipeThresholdPx).coerceIn(0f, 1f)
+
+                // Main Cover + Track Details (swipe left = next, swipe right = previous)
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxWidth(),
+                        .fillMaxWidth()
+                        .pointerInput(track.id) {
+                            detectHorizontalDragGestures(
+                                onDragEnd = {
+                                    when {
+                                        dragOffsetX <= -swipeThresholdPx -> onSkipNext()
+                                        dragOffsetX >= swipeThresholdPx -> onSkipPrevious()
+                                    }
+                                    dragOffsetX = 0f
+                                },
+                                onDragCancel = { dragOffsetX = 0f },
+                                onHorizontalDrag = { _, dragAmount ->
+                                    dragOffsetX = (dragOffsetX + dragAmount).coerceIn(-swipeThresholdPx * 1.4f, swipeThresholdPx * 1.4f)
+                                }
+                            )
+                        }
+                        .testTag("player_swipe_area"),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center
                 ) {
-                    TrackCoverArt(
-                        track = track,
-                        size = 260.dp,
-                        cornerRadius = 24.dp
-                    )
+                    Box(contentAlignment = Alignment.Center) {
+                        if (previewAlpha > 0.12f) {
+                            Icon(
+                                imageVector = if (animatedOffsetX < 0f) Icons.Rounded.SkipNext else Icons.Rounded.SkipPrevious,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary.copy(alpha = previewAlpha * 0.9f),
+                                modifier = Modifier
+                                    .align(if (animatedOffsetX < 0f) Alignment.CenterEnd else Alignment.CenterStart)
+                                    .padding(horizontal = 8.dp)
+                                    .size(34.dp)
+                                    .alpha(previewAlpha)
+                            )
+                        }
+                        VinylTurntableArtwork(
+                            track = track,
+                            isPlaying = playback.isPlaying,
+                            playbackSpeed = playback.playbackSpeed,
+                            swipeOffsetX = animatedOffsetX,
+                            swipeThresholdPx = swipeThresholdPx,
+                            size = 264.dp,
+                            onClick = onTogglePlayPause,
+                            modifier = Modifier.offset { IntOffset(animatedOffsetX.roundToInt(), 0) }
+                        )
+                    }
                     Spacer(Modifier.height(18.dp))
                     val completeness = remember(track) { track.computeCompleteness() }
                     Row(
@@ -366,6 +426,8 @@ fun PlayerScreen(
                     onImportSyncedLyrics = { onImportSyncedLyrics(track) },
                     onExportLyrics = { format -> onExportLyrics(track, format) },
                     onSeekTo = onSeekTo,
+                    onEditLyricLine = { idx, text, ts -> onEditLyricLine(track, idx, text, ts) },
+                    onDeleteLyricLine = { idx -> onDeleteLyricLine(track, idx) },
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
@@ -794,6 +856,8 @@ private fun PlayerKaraokeLyricsPane(
     onImportSyncedLyrics: () -> Unit,
     onExportLyrics: (LyricsFormat) -> Unit,
     onSeekTo: (Long) -> Unit,
+    onEditLyricLine: (Int, String, Long) -> Unit = { _, _, _ -> },
+    onDeleteLyricLine: (Int) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val progressState = if (progressFlow != null) {
@@ -807,6 +871,7 @@ private fun PlayerKaraokeLyricsPane(
     val activeIdx = progressState.activeLyricIndex
     val currentPosMs = progressState.positionMs
     val listState = rememberLazyListState()
+    var editingLineIndex by remember(track.id) { mutableStateOf<Int?>(null) }
 
     LaunchedEffect(activeIdx) {
         if (activeIdx >= 0 && lines.isNotEmpty()) {
@@ -907,15 +972,37 @@ private fun PlayerKaraokeLyricsPane(
                         val isActive = index == activeIdx
                         val isPast = activeIdx >= 0 && index < activeIdx
                         val nextTs = lines.getOrNull(index + 1)?.timestampMs
-                        SmoothKaraokeLyricLine(
-                            line = line,
-                            nextLineTimestampMs = nextTs,
-                            positionMs = if (isActive) currentPosMs else 0L,
-                            isActive = isActive,
-                            isPast = isPast,
-                            appearance = lyricsAppearance,
-                            onClick = { onSeekTo(line.timestampMs) }
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            SmoothKaraokeLyricLine(
+                                line = line,
+                                nextLineTimestampMs = nextTs,
+                                positionMs = if (isActive) currentPosMs else 0L,
+                                isActive = isActive,
+                                isPast = isPast,
+                                appearance = lyricsAppearance,
+                                onClick = { onSeekTo(line.timestampMs) },
+                                onLongClick = { editingLineIndex = index },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("lyric_line_$index")
+                            )
+                            if (isActive) {
+                                IconButton(
+                                    onClick = { editingLineIndex = index },
+                                    modifier = Modifier.testTag("lyric_line_edit_btn_$index")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Edit,
+                                        contentDescription = "Modifier cette ligne",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             } else {
@@ -958,6 +1045,115 @@ private fun PlayerKaraokeLyricsPane(
             }
         }
     }
+
+    val editIdx = editingLineIndex
+    if (editIdx != null && editIdx in lines.indices) {
+        val targetLine = lines[editIdx]
+        QuickEditLyricLineDialog(
+            initialText = targetLine.text,
+            initialTimestampMs = targetLine.timestampMs,
+            onDismiss = { editingLineIndex = null },
+            onSave = { newText, newTs ->
+                editingLineIndex = null
+                onEditLyricLine(editIdx, newText, newTs)
+            },
+            onDelete = {
+                editingLineIndex = null
+                onDeleteLyricLine(editIdx)
+            }
+        )
+    }
+}
+
+@Composable
+private fun QuickEditLyricLineDialog(
+    initialText: String,
+    initialTimestampMs: Long,
+    onDismiss: () -> Unit,
+    onSave: (String, Long) -> Unit,
+    onDelete: () -> Unit
+) {
+    var text by remember(initialText) { mutableStateOf(initialText) }
+    var timestampMs by remember(initialTimestampMs) { mutableLongStateOf(initialTimestampMs.coerceAtLeast(0L)) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Modifier la ligne") },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("quick_edit_lyric_dialog")
+            ) {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    label = { Text("Texte de la ligne") },
+                    singleLine = false,
+                    maxLines = 4,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("quick_edit_lyric_input")
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Temps : ${formatLyricTimestampMs(timestampMs)}",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontFamily = JetBrainsMonoFamily,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf(-500L to "-0.5s", -100L to "-0.1s", 100L to "+0.1s", 500L to "+0.5s").forEach { (delta, label) ->
+                            OutlinedButton(
+                                onClick = { timestampMs = (timestampMs + delta).coerceAtLeast(0L) },
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("quick_edit_nudge_$delta")
+                            ) {
+                                Text(label, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(text, timestampMs) },
+                enabled = text.isNotBlank(),
+                modifier = Modifier.testTag("quick_edit_lyric_save_btn")
+            ) {
+                Text("Enregistrer")
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(
+                    onClick = onDelete,
+                    modifier = Modifier.testTag("quick_edit_lyric_delete_btn")
+                ) {
+                    Text("Supprimer", color = MaterialTheme.colorScheme.error)
+                }
+                TextButton(onClick = onDismiss) {
+                    Text("Annuler")
+                }
+            }
+        }
+    )
+}
+
+private fun formatLyricTimestampMs(ms: Long): String {
+    val safe = ms.coerceAtLeast(0L)
+    val totalSec = safe / 1000L
+    val min = totalSec / 60L
+    val sec = totalSec % 60L
+    val centi = (safe % 1000L) / 10L
+    return "%02d:%02d.%02d".format(min, sec, centi)
 }
 
 private fun formatCountdownSec(totalSec: Int): String {

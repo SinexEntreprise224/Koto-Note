@@ -17,6 +17,7 @@ import androidx.glance.LocalSize
 import androidx.glance.action.ActionParameters
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
+import androidx.glance.appwidget.LinearProgressIndicator
 import androidx.glance.appwidget.SizeMode
 import androidx.glance.appwidget.action.ActionCallback
 import androidx.glance.appwidget.action.actionRunCallback
@@ -52,7 +53,7 @@ class KotoNotePlayerWidget : GlanceAppWidget() {
 
     companion object {
         val COMPACT_SIZE = DpSize(240.dp, 64.dp)
-        val EXPANDED_SIZE = DpSize(260.dp, 118.dp)
+        val EXPANDED_SIZE = DpSize(260.dp, 128.dp)
 
         const val EXTRA_OPEN_PLAYER = "com.example.kotonote.EXTRA_OPEN_PLAYER"
         const val EXTRA_WIDGET_ACTION = "com.example.kotonote.EXTRA_WIDGET_ACTION"
@@ -109,12 +110,11 @@ private fun KotoNoteWidgetContent(
             append(" • ")
             append(state.workTitle)
         }
-        if (state.durationMs > 0L) {
-            append(" • ")
-            append(formatWidgetMs(state.positionMs))
-            append("/")
-            append(formatWidgetMs(state.durationMs))
-        }
+    }
+    val progressFraction = if (state.durationMs > 0L) {
+        (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
     }
 
     val shuffleIconRes = if (state.shuffleEnabled) {
@@ -181,7 +181,39 @@ private fun KotoNoteWidgetContent(
                     )
                 }
 
-                Spacer(GlanceModifier.height(8.dp))
+                Spacer(GlanceModifier.height(6.dp))
+
+                // Visible playback progress bar with timestamps
+                LinearProgressIndicator(
+                    progress = progressFraction,
+                    modifier = GlanceModifier
+                        .fillMaxWidth()
+                        .height(3.dp),
+                    color = ColorProvider(Color(0xFF0A84FF)),
+                    backgroundColor = ColorProvider(Color(0xFF2B3242))
+                )
+                if (state.durationMs > 0L) {
+                    Spacer(GlanceModifier.height(2.dp))
+                    Row(modifier = GlanceModifier.fillMaxWidth()) {
+                        Text(
+                            text = formatWidgetMs(state.positionMs),
+                            style = TextStyle(
+                                color = ColorProvider(Color(0xFF8E96A8)),
+                                fontSize = 9.sp
+                            )
+                        )
+                        Spacer(GlanceModifier.defaultWeight())
+                        Text(
+                            text = formatWidgetMs(state.durationMs),
+                            style = TextStyle(
+                                color = ColorProvider(Color(0xFF8E96A8)),
+                                fontSize = 9.sp
+                            )
+                        )
+                    }
+                }
+
+                Spacer(GlanceModifier.height(4.dp))
 
                 // Single-line transport row with Shuffle, Prev, -10s, Play/Pause, +10s, Next, Repeat
                 Row(
@@ -371,6 +403,17 @@ private fun KotoNoteWidgetContent(
                         onClick = actionRunCallback<WidgetNextAction>()
                     )
                 }
+
+                Spacer(GlanceModifier.height(3.dp))
+
+                LinearProgressIndicator(
+                    progress = progressFraction,
+                    modifier = GlanceModifier
+                        .fillMaxWidth()
+                        .height(2.dp),
+                    color = ColorProvider(Color(0xFF0A84FF)),
+                    backgroundColor = ColorProvider(Color(0xFF2B3242))
+                )
             }
         }
     }

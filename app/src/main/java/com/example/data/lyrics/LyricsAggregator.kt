@@ -57,12 +57,12 @@ object LyricsAggregator {
             } else null
             val liriQoDeferred = if (SourceRotationCodec.Sources.LIRIQUO !in excluded) {
                 async {
-                    fetchFromLiriQo(title, artist, durationSec)
+                    fetchFromLiriQo(title, artist, durationMs, durationSec, titleMatchesFn, artistMatchesFn)
                 }
             } else null
             val ovhDeferred = if (SourceRotationCodec.Sources.LYRICS_OVH !in excluded) {
                 async {
-                    fetchFromLyricsOvhIfSynced(title, artist)
+                    fetchFromLyricsOvhIfSynced(title, artist, titleMatchesFn, artistMatchesFn)
                 }
             } else null
 
@@ -71,7 +71,12 @@ object LyricsAggregator {
             ovhDeferred?.await()?.let { candidates += it }
 
             val bestSoFar = selectHighestTrustCandidate(candidates)
-            if (bestSoFar != null && bestSoFar.hasWordTimings && bestSoFar.titleMatched && bestSoFar.artistMatched) {
+            if (bestSoFar != null &&
+                bestSoFar.hasWordTimings &&
+                bestSoFar.titleMatched &&
+                bestSoFar.artistMatched &&
+                bestSoFar.durationMatchBonus >= 8
+            ) {
                 break
             }
         }
@@ -91,8 +96,8 @@ object LyricsAggregator {
         val scored = candidates.map { cand ->
             val lineCountScore = cand.parsedLines.size.coerceAtMost(45)
             val wordBonus = if (cand.hasWordTimings) 30 else 0
-            val titleBonus = if (cand.titleMatched) 20 else 0
-            val artistBonus = if (cand.artistMatched) 18 else 0
+            val titleBonus = if (cand.titleMatched) 20 else -30
+            val artistBonus = if (cand.artistMatched) 18 else -24
             val corroborationBonus = candidates.count { other ->
                 other !== cand && hasLineOverlap(cand.parsedLines, other.parsedLines)
             }.coerceAtMost(2) * 16
@@ -100,7 +105,20 @@ object LyricsAggregator {
                 cand.durationMatchBonus + corroborationBonus
             cand to totalScore
         }
-        return scored.maxByOrNull { it.second }?.first
+        val winner = scored.maxByOrNull { it.second } ?: return null
+        return if (winner.second >= 25) winner.first else null
+    }
+
+    internal fun computeDurationScore(targetDurationMs: Long, candidateDurationMs: Long): Int {
+        if (targetDurationMs <= 0L || candidateDurationMs <= 0L) return 4
+        val diff = abs(targetDurationMs - candidateDurationMs)
+        return when {
+            diff <= 3_000L -> 18
+            diff <= 6_000L -> 12
+            diff <= 10_000L -> 4
+            diff <= 18_000L -> -12
+            else -> -35
+        }
     }
 
     private fun hasLineOverlap(a: List<LrcLine>, b: List<LrcLine>): Boolean {
@@ -114,7 +132,10 @@ object LyricsAggregator {
     private suspend fun fetchFromLiriQo(
         title: String,
         artist: String,
-        durationSeconds: Int?
+        durationMs: Long,
+        durationSeconds: Int?,
+        titleMatchesFn: (String, String) -> Boolean,
+        artistMatchesFn: (String, String) -> Boolean
     ): SyncedLyricsCandidate? {
         if (artist.isBlank()) return null
 
@@ -131,20 +152,32 @@ object LyricsAggregator {
         if (!lrcFromJson.isNullOrBlank() && SyncedLyricsCodec.hasValidSyncedTimecodes(lrcFromJson)) {
             val parsed = SyncedLyricsCodec.parse(lrcFromJson)
             if (parsed.isNotEmpty()) {
-                val hasNativeWords = parsed.any { line ->
-                    line.words.size > 1 && line.words.zipWithNext().any { (w1, w2) -> w2.startMs > w1.startMs }
+                val respTitle = jsonResp.title?.takeIf { it.isNotBlank() }
+                val respArtist = jsonResp.artist?.takeIf { it.isNotBlank() }
+                val titleOk = respTitle == null || titleMatchesFn(title, respTitle)
+                val artistOk = respArtist == null || artistMatchesFn(artist, respArtist)
+                val lastLyricMs = parsed.lastOrNull()?.endTimestampMs ?: parsed.lastOrNull()?.timestampMs ?: 0L
+                val durBonus = if (durationMs > 0L && lastLyricMs > durationMs + 15_000L) {
+                    -25
+                } else {
+                    4
                 }
-                return SyncedLyricsCandidate(
-                    providerSourceId = SourceRotationCodec.Sources.LIRIQUO,
-                    sourceWeight = 45,
-                    syncedLrc = lrcFromJson,
-                    parsedLines = parsed,
-                    hasWordTimings = hasNativeWords,
-                    durationMatchBonus = 10,
-                    artistMatched = true,
-                    titleMatched = true,
-                    discoveredArtist = jsonResp.artist?.takeIf { it.isNotBlank() }
-                )
+                if (titleOk && artistOk) {
+                    val hasNativeWords = parsed.any { line ->
+                        line.words.size > 1 && line.words.zipWithNext().any { (w1, w2) -> w2.startMs > w1.startMs }
+                    }
+                    return SyncedLyricsCandidate(
+                        providerSourceId = SourceRotationCodec.Sources.LIRIQUO,
+                        sourceWeight = 45,
+                        syncedLrc = lrcFromJson,
+                        parsedLines = parsed,
+                        hasWordTimings = hasNativeWords,
+                        durationMatchBonus = durBonus,
+                        artistMatched = respArtist != null && artistMatchesFn(artist, respArtist),
+                        titleMatched = respTitle != null && titleMatchesFn(title, respTitle),
+                        discoveredArtist = respArtist
+                    )
+                }
             }
         }
 
@@ -160,16 +193,22 @@ object LyricsAggregator {
         if (!rawLrc.isNullOrBlank() && SyncedLyricsCodec.hasValidSyncedTimecodes(rawLrc)) {
             val normalized = SyncedLyricsCodec.importAndNormalizeToLrc(rawLrc).getOrNull() ?: return null
             val parsed = SyncedLyricsCodec.parse(normalized)
+            val lastLyricMs = parsed.lastOrNull()?.endTimestampMs ?: parsed.lastOrNull()?.timestampMs ?: 0L
+            val durBonus = if (durationMs > 0L && lastLyricMs > durationMs + 15_000L) {
+                -25
+            } else {
+                4
+            }
             val hasNativeWords = parsed.any { line ->
                 line.words.size > 1 && line.words.zipWithNext().any { (w1, w2) -> w2.startMs > w1.startMs }
             }
             return SyncedLyricsCandidate(
                 providerSourceId = SourceRotationCodec.Sources.LIRIQUO,
-                sourceWeight = 42,
+                sourceWeight = 38,
                 syncedLrc = normalized,
                 parsedLines = parsed,
                 hasWordTimings = hasNativeWords,
-                durationMatchBonus = 8,
+                durationMatchBonus = durBonus,
                 artistMatched = true,
                 titleMatched = true,
                 discoveredArtist = null
@@ -235,17 +274,22 @@ object LyricsAggregator {
                     val norm = SyncedLyricsCodec.importAndNormalizeToLrc(synced).getOrNull()
                     if (!norm.isNullOrBlank()) {
                         val parsed = SyncedLyricsCodec.parse(norm)
-                        out += SyncedLyricsCandidate(
-                            providerSourceId = SourceRotationCodec.Sources.LRCLIB,
-                            sourceWeight = 40,
-                            syncedLrc = norm,
-                            parsedLines = parsed,
-                            hasWordTimings = parsed.any { line -> line.words.size > 1 && line.words.zipWithNext().any { (a, b) -> b.startMs > a.startMs } },
-                            durationMatchBonus = 15,
-                            artistMatched = true,
-                            titleMatched = true,
-                            discoveredArtist = exact.artistName
-                        )
+                        val exactDurMs = ((exact.duration ?: 0.0) * 1000.0).toLong()
+                        val exactTitleOk = exact.trackName.isNullOrBlank() || titleMatchesFn(title, exact.trackName)
+                        val exactArtistOk = exact.artistName.isNullOrBlank() || artistMatchesFn(artist, exact.artistName)
+                        if (exactTitleOk && exactArtistOk) {
+                            out += SyncedLyricsCandidate(
+                                providerSourceId = SourceRotationCodec.Sources.LRCLIB,
+                                sourceWeight = 42,
+                                syncedLrc = norm,
+                                parsedLines = parsed,
+                                hasWordTimings = parsed.any { line -> line.words.size > 1 && line.words.zipWithNext().any { (a, b) -> b.startMs > a.startMs } },
+                                durationMatchBonus = computeDurationScore(durationMs, exactDurMs),
+                                artistMatched = exactArtistOk,
+                                titleMatched = exactTitleOk,
+                                discoveredArtist = exact.artistName
+                            )
+                        }
                     }
                 }
             }
@@ -266,9 +310,7 @@ object LyricsAggregator {
                         val norm = SyncedLyricsCodec.importAndNormalizeToLrc(synced).getOrNull() ?: return@forEach
                         val parsed = SyncedLyricsCodec.parse(norm)
                         val itemDurMs = ((item.duration ?: 0.0) * 1000.0).toLong()
-                        val durBonus = if (durationMs > 0L && itemDurMs > 0L) {
-                            if (abs(durationMs - itemDurMs) <= 6_000L) 14 else 4
-                        } else 6
+                        val durBonus = computeDurationScore(durationMs, itemDurMs)
                         out += SyncedLyricsCandidate(
                             providerSourceId = SourceRotationCodec.Sources.LRCLIB,
                             sourceWeight = 36,
@@ -292,14 +334,20 @@ object LyricsAggregator {
      */
     private suspend fun fetchFromLyricsOvhIfSynced(
         title: String,
-        artist: String
+        artist: String,
+        titleMatchesFn: (String, String) -> Boolean,
+        artistMatchesFn: (String, String) -> Boolean
     ): SyncedLyricsCandidate? {
         var targetArtist = artist.trim()
         var targetTitle = title.trim()
 
         if (targetArtist.isBlank()) {
             val suggest = runCatching { NetworkModule.lyricsOvhApi.suggest(targetTitle) }.getOrNull()
-            val hit = suggest?.data?.firstOrNull { !it.artist?.name.isNullOrBlank() && !it.title.isNullOrBlank() }
+            val hit = suggest?.data?.firstOrNull {
+                !it.artist?.name.isNullOrBlank() &&
+                    !it.title.isNullOrBlank() &&
+                    titleMatchesFn(title, it.title.orEmpty())
+            }
             if (hit != null) {
                 targetArtist = hit.artist?.name.orEmpty()
                 targetTitle = hit.title.orEmpty()
@@ -326,8 +374,8 @@ object LyricsAggregator {
             parsedLines = parsed,
             hasWordTimings = false,
             durationMatchBonus = 4,
-            artistMatched = artist.isNotBlank(),
-            titleMatched = true,
+            artistMatched = artist.isNotBlank() && artistMatchesFn(artist, targetArtist),
+            titleMatched = titleMatchesFn(title, targetTitle),
             discoveredArtist = targetArtist
         )
     }

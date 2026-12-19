@@ -645,6 +645,8 @@ fun KotoNoteAppScaffold(
                                     onExportLrc = viewModel::requestExportLrc,
                                     onExportLyrics = viewModel::requestExportLyrics,
                                     onImportSyncedLyrics = viewModel::requestImportLyrics,
+                                    onEditLyricLine = viewModel::updateLyricLine,
+                                    onDeleteLyricLine = viewModel::deleteLyricLine,
                                     onOpenArtist = viewModel::openArtistPage,
                                     onOpenWork = { workName, category ->
                                         if (category != null) {

@@ -39,6 +39,7 @@
 - `app/src/main/java/com/example/ui/screens/SettingsScreen.kt` : Planificateur nocturne, écriture de tags MP3, mode par défaut, toggle lecteur écran verrouillé + aperçu, actions Widget d'accueil & Statistiques (ouvrir statistiques, actualiser widget, réinitialiser statistiques).
 - `app/src/main/java/com/example/widget/` (`KotoNotePlayerWidget.kt`, `KotoNoteWidgetReceiver.kt`, `WidgetSyncManager.kt`) : Widget Jetpack Glance responsive (`4×1` compact et `4×2` étendu) style OLED sombre avec synchro DataStore bidirectionnelle complète (titre, lecture, favoris, aléatoire, répétition continu/tout/un, position/durée), décodage bitmap borné `RGB_565` (≤ 192 px), boutons `ActionCallback` (`Play/Pause`, `Précédent`, `Suivant`, `Aléatoire`, `Répétition`, **`10 secondes`**) et ouverture du lecteur.
 - `app/src/main/java/com/example/ui/components/KotoNoteComponents.kt` : Composants partagés (`OneUiCategoryTabs`, `OneUiContentSheet`, `TrackListRow`, `MiniPlayerBar`, `ProfileCoverArt`, `IdentificationFilterBar`, `SortMenuPill`, `AlphabetIndexBar`, etc.).
+- `app/src/main/java/com/example/ui/components/VinylTurntableArtwork.kt` : Platine vinyle animée sur `PlayerScreen` (rotation continue à inertie, sillons Canvas + reflet fixe, halo respirant teinté par mode, bras de lecture articulé, pochette circulaire réactive à la pression/lecture/balayage).
 - `app/src/main/java/com/example/ui/theme/` : `Color.kt`, `Type.kt` (Outfit, Plus Jakarta Sans, JetBrains Mono), `Theme.kt`.
 
 ### Données, Métadonnées, Reconnaissance & Lecture
@@ -217,3 +218,17 @@ Migrations :
   - Ajout des boutons **Aléatoire**, **Répétition** (icônes dédiées continu/tout/1) et **`10 secondes`** (`-`/`+`) dans les formats compact et étendu du widget, exécutés directement en arrière-plan dès qu'une session ou piste sauvegardée existe.
   - Synchronisation automatique étendue sur tout changement d'aléatoire, répétition, saut, restauration, favoris (y compris depuis l'écran verrouillé), fin de lecture et toutes les 10 s pendant l'écoute.
 - **Tests (`PlaybackControlsAndSyncTest.kt`) :** Validation Compose & Robolectric de tous les nouveaux boutons et de la synchronisation Media3/Widget.
+
+### 2026-12-18 — Précision reconnaissance & paroles, balayage lecteur, édition rapide LRC & barre de progression widget
+- **Précision multi-sources (`LyricsAggregator.kt`, `RecognitionEngine.kt`) :** Vérification effective du titre, de l'artiste et de la durée sur LiriQo, LRCLIB (`getExact` + `search`) et lyrics.ovh (pénalisation des écarts TV Size vs Full Size via `computeDurationScore`, blocage des arrêts anticipés sur mauvaise durée) et durcissement de `titleMatches` contre les faux positifs par sous-chaîne courte.
+- **Gestes de balayage (`PlayerScreen.kt`) :** Balayage horizontal fluide sur la pochette (gauche = piste suivante, droite = précédente) avec retour élastique et aperçu directionnel.
+- **Édition rapide d'une ligne de paroles (`LyricsKaraokeComponents.kt`, `PlayerScreen.kt`, `KotoNoteRepository.kt`, `KotoNoteViewModel.kt`, `KotoNoteNavigation.kt`) :** Appui long sur toute ligne (ou bouton d'édition sur la ligne active) ouvrant un dialogue de correction rapide du texte et du timecode (`-0.5s`, `-0.1s`, `+0.1s`, `+0.5s`) ou suppression, avec persistance LRC canonique immédiate dans Room et rafraîchissement instantané du karaoké.
+- **Barre de progression widget (`KotoNotePlayerWidget.kt`, `PlayerController.kt`) :** Ajout d'une `LinearProgressIndicator` visible sur les formats compact et étendu du widget (avec horodatages début/fin en format étendu) et transmission de la position/durée en direct lors des synchronisations périodiques toutes les 10 s.
+- **Tests (`LyricsPrecisionSwipeAndWidgetTest.kt`) :** Tests Robolectric & Compose couvrant le scoring de durée, `titleMatches`, le balayage sur `PlayerScreen` et l'édition rapide d'une ligne de paroles.
+
+### 2026-12-18 (2) — Animation de vinyle en rotation fluide & pochette réactive
+- **Platine vinyle dédiée (`VinylTurntableArtwork.kt`) :** Création d'un composant Jetpack Compose piloté par `withInfiniteAnimationFrameNanos` avec rotation continue à inertie (ralentissement naturel sans saut d'angle à la pause, vitesse modulée par `playbackSpeed`), sillons réalistes dessinés sur `Canvas` avec reflet lumineux fixe, halo d'ambiance respirant teinté selon la catégorie (`StudioCyan`, `VinylAmber`, `OstCoral`), bras de lecture articulé et anneau central de broche.
+- **Pochette réactive & intégration lecteur (`PlayerScreen.kt`) :** Remplacement de la pochette statique de l'onglet Lecture par `VinylTurntableArtwork`, réagissant dynamiquement à l'état lecture/pause (échelle + élévation + respiration), à l'appui tactile (rebond + raccourci Lecture/Pause) et au balayage horizontal (`rotationZ` proportionnelle au glissement).
+- **Tests (`VinylArtworkAnimationTest.kt`) :** Tests Compose Robolectric vérifiant l'affichage du vinyle, les états lecture/pause, l'action tactile lecture/pause et le maintien des gestes de balayage.
+
+

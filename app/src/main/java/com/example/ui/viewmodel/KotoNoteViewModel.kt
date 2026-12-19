@@ -1411,6 +1411,24 @@ class KotoNoteViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun updateLyricLine(track: TrackEntity, lineIndex: Int, newText: String, newTimestampMs: Long) {
+        viewModelScope.launch {
+            val updated = repo.updateTrackLyricLine(track, lineIndex, newText, newTimestampMs)
+            if (updated != null) {
+                playerController.updateActiveTrackMetadata(updated)
+            }
+        }
+    }
+
+    fun deleteLyricLine(track: TrackEntity, lineIndex: Int) {
+        viewModelScope.launch {
+            val updated = repo.deleteTrackLyricLine(track, lineIndex)
+            if (updated != null) {
+                playerController.updateActiveTrackMetadata(updated)
+            }
+        }
+    }
+
     fun resetAllListeningStats() {
         viewModelScope.launch {
             repo.resetAllListeningStats()

@@ -1812,4 +1812,72 @@ class KotoNoteRepository(
         dao.updateTrack(updated)
         Result.success(updated)
     }
+
+    suspend fun saveSyncedLyricsLines(
+        track: TrackEntity,
+        lines: List<com.example.domain.model.LrcLine>
+    ): TrackEntity = withContext(Dispatchers.IO) {
+        val sorted = lines
+            .filter { it.text.isNotBlank() }
+            .sortedBy { it.timestampMs.coerceAtLeast(0L) }
+        val newLrc = if (sorted.isEmpty()) null else SyncedLyricsCodec.toCanonicalLrc(sorted)
+        val base = track.copy(
+            syncedLyricsLrc = newLrc,
+            lyricsSource = if (newLrc != null) "Modifié" else null
+        )
+        val comp = base.computeCompleteness()
+        val updated = base.copy(
+            confidenceScore = if (comp.isComplete) 100 else comp.percent,
+            confidenceStatus = if (comp.isComplete) ConfidenceStatus.CONFIRMED_USER else base.confidenceStatus
+        )
+        dao.updateTrack(updated)
+        updated
+    }
+
+    suspend fun updateTrackLyricLine(
+        track: TrackEntity,
+        lineIndex: Int,
+        newText: String,
+        newTimestampMs: Long
+    ): TrackEntity? = withContext(Dispatchers.IO) {
+        val currentLines = SyncedLyricsCodec.parse(track.syncedLyricsLrc)
+        if (lineIndex !in currentLines.indices) return@withContext null
+        val cleanedText = newText.trim()
+        val updatedLines = currentLines.toMutableList()
+        if (cleanedText.isBlank()) {
+            updatedLines.removeAt(lineIndex)
+        } else {
+            val safeTs = newTimestampMs.coerceAtLeast(0L)
+            val original = updatedLines[lineIndex]
+            val delta = safeTs - original.timestampMs
+            val adjustedWords = if (original.hasNativeWordTimings && original.words.isNotEmpty() && cleanedText == original.text) {
+                original.words.map { w ->
+                    w.copy(
+                        startMs = (w.startMs + delta).coerceAtLeast(0L),
+                        endMs = (w.endMs + delta).coerceAtLeast((w.startMs + delta).coerceAtLeast(0L) + 60L)
+                    )
+                }
+            } else {
+                emptyList()
+            }
+            updatedLines[lineIndex] = original.copy(
+                timestampMs = safeTs,
+                endTimestampMs = original.endTimestampMs?.let { (it + delta).coerceAtLeast(safeTs + 120L) },
+                text = cleanedText,
+                words = adjustedWords,
+                hasNativeWordTimings = adjustedWords.isNotEmpty()
+            )
+        }
+        saveSyncedLyricsLines(track, updatedLines)
+    }
+
+    suspend fun deleteTrackLyricLine(
+        track: TrackEntity,
+        lineIndex: Int
+    ): TrackEntity? = withContext(Dispatchers.IO) {
+        val currentLines = SyncedLyricsCodec.parse(track.syncedLyricsLrc)
+        if (lineIndex !in currentLines.indices) return@withContext null
+        val updatedLines = currentLines.toMutableList().apply { removeAt(lineIndex) }
+        saveSyncedLyricsLines(track, updatedLines)
+    }
 }
