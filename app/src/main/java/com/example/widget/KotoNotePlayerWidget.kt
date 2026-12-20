@@ -102,7 +102,7 @@ private fun KotoNoteWidgetContent(
             Intent.FLAG_ACTIVITY_CLEAR_TOP
     }
 
-    val titleText = state.title.ifBlank { "KotoNote" }
+    val titleText = state.title.ifBlank { "Anime Music" }
     val subtitleText = buildString {
         val artist = state.artist.ifBlank { "Bibliothèque locale" }
         append(artist)

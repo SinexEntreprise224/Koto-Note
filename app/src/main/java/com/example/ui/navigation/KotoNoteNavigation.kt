@@ -797,7 +797,7 @@ fun KotoNoteAppScaffold(
             title = { Text("Restaurer depuis un ZIP ?") },
             text = {
                 Text(
-                    "KotoNote va restaurer vos fiches Animes, Séries, Films, Artistes, playlists personnelles, paroles, pochettes locales et paramètres de veille, puis réassocier les fichiers audio correspondants."
+                    "Anime Music va restaurer vos fiches Animes, Séries, Films, Artistes, playlists personnelles, paroles, pochettes locales et paramètres de veille, puis réassocier les fichiers audio correspondants."
                 )
             },
             confirmButton = {

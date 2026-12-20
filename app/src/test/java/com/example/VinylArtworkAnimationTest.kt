@@ -50,7 +50,7 @@ class VinylArtworkAnimationTest {
     )
 
     @Test
-    fun `player screen renders cover artwork when playing and toggles playback on tap`() {
+    fun `player screen renders spinning vinyl artwork when playing and toggles playback on tap`() {
         var toggleCount = 0
         val track = sampleTrack()
         composeRule.mainClock.autoAdvance = false
@@ -79,15 +79,16 @@ class VinylArtworkAnimationTest {
         }
 
         composeRule.mainClock.advanceTimeBy(120)
-        composeRule.onNodeWithTag("player_cover_artwork").assertIsDisplayed()
-        composeRule.onNodeWithContentDescription("Pochette de Haru wo Tsugeru").assertIsDisplayed()
+        composeRule.onNodeWithTag("player_vinyl_artwork").assertIsDisplayed()
+        composeRule.onNodeWithTag("player_vinyl_disc", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Vinyle en rotation pour Haru wo Tsugeru").assertIsDisplayed()
 
-        composeRule.onNodeWithTag("player_cover_artwork").performClick()
+        composeRule.onNodeWithTag("player_vinyl_artwork").performClick()
         assertEquals(1, toggleCount)
     }
 
     @Test
-    fun `paused cover displays paused state description and preserves horizontal swipe track switching`() {
+    fun `paused vinyl displays paused state description and preserves horizontal swipe track switching`() {
         var nextClicks = 0
         var prevClicks = 0
         val track = sampleTrack()
@@ -114,7 +115,7 @@ class VinylArtworkAnimationTest {
             }
         }
 
-        composeRule.onNodeWithContentDescription("Pochette de Haru wo Tsugeru (en pause)").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Pochette vinyle en pause pour Haru wo Tsugeru").assertIsDisplayed()
         composeRule.onNodeWithTag("player_swipe_area").performTouchInput { swipeLeft() }
         composeRule.onNodeWithTag("player_swipe_area").performTouchInput { swipeRight() }
 

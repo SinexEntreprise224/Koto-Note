@@ -253,7 +253,7 @@ fun LockScreenPlayerContent(
                     .testTag("lockscreen_app_pill")
             ) {
                 Text(
-                    text = "KotoNote",
+                    text = "Anime Music",
                     color = Color.White,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
@@ -313,7 +313,7 @@ fun LockScreenPlayerContent(
                 Text(
                     text = track?.let { t ->
                         t.artist.ifBlank { t.animeTitle ?: t.ostWorkTitle ?: "Inconnu" }
-                    } ?: "KotoNote",
+                    } ?: "Anime Music",
                     color = Color(0xFFB5B8BF),
                     fontSize = 14.sp,
                     maxLines = 1,

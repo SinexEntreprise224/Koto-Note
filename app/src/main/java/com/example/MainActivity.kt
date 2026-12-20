@@ -48,6 +48,17 @@ class MainActivity : ComponentActivity() {
             Manifest.permission.READ_EXTERNAL_STORAGE
         }
 
+    /** Splash animé « Anime Music » posé par-dessus l'interface, retiré à la fin de l'animation (une seule fois par lancement). */
+    private fun showSplashOverlay() {
+        val root = findViewById<android.view.ViewGroup>(android.R.id.content)
+        val overlay = androidx.compose.ui.platform.ComposeView(this)
+        overlay.setViewCompositionStrategy(androidx.compose.ui.platform.ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+        overlay.setContent {
+            com.example.ui.components.AnimeMusicSplash(onFinished = { root.post { root.removeView(overlay) } })
+        }
+        root.addView(overlay, android.view.ViewGroup.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT))
+    }
+
     private fun checkAudioPermission(): Boolean {
         return ContextCompat.checkSelfPermission(
             this,
@@ -83,6 +94,8 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
         )
+
+        if (savedInstanceState == null) window.decorView.post { showSplashOverlay() }
 
         setContent {
             // Barres système : icônes claires sur les thèmes sombres, sombres sur le thème clair.
@@ -235,7 +248,7 @@ class MainActivity : ComponentActivity() {
                     },
                     onExportAllToZip = {
                         val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
-                        exportZipLauncher.launch("KotoNote_Sauvegarde_$stamp.zip")
+                        exportZipLauncher.launch("AnimeMusic_Sauvegarde_$stamp.zip")
                     },
                     onImportAllFromZip = {
                         importZipLauncher.launch(

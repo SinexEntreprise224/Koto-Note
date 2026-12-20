@@ -122,7 +122,7 @@ class KotoNoteBackupImporter(
         }
 
         if (fullExportJsonText.isNullOrBlank() && settingsJsonText.isNullOrBlank() && uiStateJsonText.isNullOrBlank()) {
-            throw IllegalArgumentException("Cette archive ne contient aucune sauvegarde KotoNote valide")
+            throw IllegalArgumentException("Cette archive ne contient aucune sauvegarde Anime Music valide")
         }
 
         var restoredTracks = 0

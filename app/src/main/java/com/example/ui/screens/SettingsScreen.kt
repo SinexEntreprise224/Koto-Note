@@ -523,10 +523,10 @@ private fun BatteryExemptionRow() {
             Text("Recherche en arrière-plan fiable", style = MaterialTheme.typography.bodyLarge)
             Text(
                 if (exempt) {
-                    "Autorisé : KotoNote n'est plus mis en veille par la batterie. Sur Samsung, vérifie aussi " +
+                    "Autorisé : Anime Music n'est plus mis en veille par la batterie. Sur Samsung, vérifie aussi " +
                         "Paramètres › Batterie › Limites d'utilisation en arrière-plan › Applis jamais en veille."
                 } else {
-                    "KotoNote peut être mis en veille par Android et la recherche s'arrêter. Autorise-le pour " +
+                    "Anime Music peut être mis en veille par Android et la recherche s'arrêter. Autorise-le pour " +
                         "qu'elle continue après une fermeture de l'app ou un redémarrage."
                 },
                 style = MaterialTheme.typography.bodySmall,

@@ -170,7 +170,7 @@ class TrackEditingAndPlayerUiTest {
             }
         }
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("player_cover_artwork").assertIsDisplayed()
+        composeRule.onNodeWithTag("player_vinyl_artwork").assertIsDisplayed()
         composeRule.onNodeWithTag("player_play_pause_btn").assertIsDisplayed()
         composeRule.onNodeWithTag("player_seek_slider").assertIsDisplayed()
         composeRule.onNodeWithTag("player_tab_1").assertIsDisplayed()

@@ -501,19 +501,15 @@ fun PlayerScreen(
                                             .size(34.dp)
                                     )
                                 }
-                                com.example.ui.components.TrackCoverArt(
+                                com.example.ui.components.VinylTurntableArtwork(
                                     track = track,
+                                    isPlaying = playback.isPlaying,
+                                    playbackSpeed = playback.playbackSpeed,
+                                    swipeOffsetX = animatedOffsetX,
+                                    swipeThresholdPx = swipeThresholdPx,
                                     size = coverSize,
-                                    cornerRadius = 20.dp,
-                                    modifier = Modifier
-                                        .offset { IntOffset(animatedOffsetX.roundToInt(), 0) }
-                                        .graphicsLayer { scaleX = coverScale; scaleY = coverScale }
-                                        .semantics {
-                                            contentDescription = if (playback.isPlaying) "Pochette de ${track.title}" else "Pochette de ${track.title} (en pause)"
-                                        }
-                                        .clip(RoundedCornerShape(20.dp))
-                                        .clickable(onClick = onTogglePlayPause)
-                                        .testTag("player_cover_artwork")
+                                    onClick = onTogglePlayPause,
+                                    modifier = Modifier.offset { IntOffset(animatedOffsetX.roundToInt(), 0) }
                                 )
                             }
                             Spacer(Modifier.height(18.dp))
@@ -678,17 +674,12 @@ fun PlayerScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     val coverSide = minOf(maxWidth, maxHeight).coerceAtLeast(120.dp)
-                    com.example.ui.components.TrackCoverArt(
+                    com.example.ui.components.VinylTurntableArtwork(
                         track = track,
+                        isPlaying = playback.isPlaying,
+                        playbackSpeed = playback.playbackSpeed,
                         size = coverSide,
-                        cornerRadius = 18.dp,
-                        modifier = Modifier
-                            .semantics {
-                                contentDescription = if (playback.isPlaying) "Pochette de ${track.title}" else "Pochette de ${track.title} (en pause)"
-                            }
-                            .clip(RoundedCornerShape(18.dp))
-                            .clickable(onClick = onTogglePlayPause)
-                            .testTag("player_cover_artwork")
+                        onClick = onTogglePlayPause
                     )
                 }
                 Column(modifier = Modifier.weight(0.62f).fillMaxHeight()) {

@@ -67,7 +67,7 @@ fun NocturneLogo(modifier: Modifier = Modifier, size: Dp = 40.dp) {
     ) {
         Icon(
             imageVector = Icons.Rounded.MusicNote,
-            contentDescription = "KotoNote",
+            contentDescription = "Anime Music",
             tint = MaterialTheme.colorScheme.onPrimary,
             modifier = Modifier.size(size * 0.56f)
         )

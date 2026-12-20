@@ -1,5 +1,5 @@
 <resources>
-    <string name="app_name">KotoNote</string>
+    <string name="app_name">Anime Music</string>
     <string name="nav_home">Accueil</string>
     <string name="nav_library">Bibliothèque</string>
     <string name="nav_playlists">Playlists</string>
@@ -11,10 +11,10 @@
     <string name="screen_sources">Sources et dossiers</string>
     <string name="screen_settings">Paramètres</string>
     <string name="screen_statistics">Statistiques</string>
-    <string name="widget_player_label">Lecteur KotoNote</string>
-    <string name="widget_player_description">Mini-lecteur KotoNote (4×1 ou 4×2) avec pochette, contrôles de lecture et favoris.</string>
+    <string name="widget_player_label">Lecteur Anime Music</string>
+    <string name="widget_player_description">Mini-lecteur Anime Music (4×1 ou 4×2) avec pochette, contrôles de lecture et favoris.</string>
     <string name="permission_audio_title">Accès à votre musique locale</string>
-    <string name="permission_audio_desc">KotoNote analyse uniquement vos fichiers audio locaux pour une lecture hors ligne. Aucun fichier n\'est copié ou téléversé.</string>
+    <string name="permission_audio_desc">Anime Music analyse uniquement vos fichiers audio locaux pour une lecture hors ligne. Aucun fichier n\'est copié ou téléversé.</string>
     <string name="action_grant_permission">Autoriser l\'accès audio</string>
     <string name="action_scan_now">Analyser maintenant</string>
     <string name="playback_seek_back_10s">Reculer de 10 secondes</string>
