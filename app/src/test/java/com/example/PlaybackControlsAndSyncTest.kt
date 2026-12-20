@@ -99,18 +99,18 @@ class PlaybackControlsAndSyncTest {
 
         composeRule.onNodeWithText("- 10 secondes").assertDoesNotExist()
         composeRule.onNodeWithText("+ 10 secondes").assertDoesNotExist()
-        composeRule.onNodeWithContentDescription("Reculer de 10 secondes").assertIsDisplayed()
-        composeRule.onNodeWithContentDescription("Avancer de 10 secondes").assertIsDisplayed()
-
-        val prevCenterY = composeRule.onNodeWithTag("player_prev_btn").getUnclippedBoundsInRoot().top.value
-        val back10CenterY = composeRule.onNodeWithTag("player_seek_back_10s_btn").getUnclippedBoundsInRoot().top.value
-        val forward10CenterY = composeRule.onNodeWithTag("player_seek_forward_10s_btn").getUnclippedBoundsInRoot().top.value
-        val nextCenterY = composeRule.onNodeWithTag("player_next_btn").getUnclippedBoundsInRoot().top.value
-        assertTrue(abs(prevCenterY - back10CenterY) < 6f)
-        assertTrue(abs(nextCenterY - forward10CenterY) < 6f)
-
+        // ±10 s sont rangés dans le menu « … » du lecteur
+        composeRule.onNodeWithTag("player_more_btn").performClick()
+        composeRule.onNodeWithTag("player_seek_back_10s_btn").assertIsDisplayed()
+        composeRule.onNodeWithTag("player_seek_forward_10s_btn").assertIsDisplayed()
         composeRule.onNodeWithTag("player_seek_back_10s_btn").performClick()
         composeRule.onNodeWithTag("player_seek_forward_10s_btn").performClick()
+        composeRule.onNodeWithTag("player_more_btn").performClick()
+
+        // Disposition façon Downtify : précédent/lecture/suivant sur une rangée, ±10 s dans la rangée d'extras
+        composeRule.onNodeWithTag("player_prev_btn").assertIsDisplayed()
+        composeRule.onNodeWithTag("player_next_btn").assertIsDisplayed()
+
         composeRule.onNodeWithTag("player_shuffle_btn").performClick()
         composeRule.onNodeWithTag("player_repeat_btn").performClick()
 
@@ -209,15 +209,12 @@ class PlaybackControlsAndSyncTest {
         }
 
         assertEquals(0, composeRule.onAllNodesWithText("10 secondes").fetchSemanticsNodes().size)
+        // Le mini-lecteur est compact (précédent / lecture / suivant) ; les commandes avancées se déplient
+        composeRule.onNodeWithTag("mini_player_expand_btn").performClick()
         composeRule.onNodeWithContentDescription("Reculer de 10 secondes").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Avancer de 10 secondes").assertIsDisplayed()
-
-        val prevTop = composeRule.onNodeWithTag("mini_player_prev_btn").getUnclippedBoundsInRoot().top.value
-        val back10Top = composeRule.onNodeWithTag("mini_player_seek_back_10s_btn").getUnclippedBoundsInRoot().top.value
-        val forward10Top = composeRule.onNodeWithTag("mini_player_seek_forward_10s_btn").getUnclippedBoundsInRoot().top.value
-        val nextTop = composeRule.onNodeWithTag("mini_player_next_btn").getUnclippedBoundsInRoot().top.value
-        assertTrue(abs(prevTop - back10Top) < 6f)
-        assertTrue(abs(nextTop - forward10Top) < 6f)
+        composeRule.onNodeWithTag("mini_player_prev_btn").assertIsDisplayed()
+        composeRule.onNodeWithTag("mini_player_next_btn").assertIsDisplayed()
 
         composeRule.onNodeWithTag("mini_player_seek_back_10s_btn").performClick()
         composeRule.onNodeWithTag("mini_player_seek_forward_10s_btn").performClick()

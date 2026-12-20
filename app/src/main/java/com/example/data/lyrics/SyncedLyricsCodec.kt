@@ -122,6 +122,31 @@ object SyncedLyricsCodec {
         return Result.success(toCanonicalLrc(lines))
     }
 
+    /**
+     * Décale de [deltaMs] toutes les lignes situées après [afterIndex] (mots et fins comprises).
+     * Une ligne n'est jamais ramenée avant la ligne précédente, ce qui préserve l'ordre.
+     */
+    fun shiftLinesAfter(lines: List<LrcLine>, afterIndex: Int, deltaMs: Long): List<LrcLine> {
+        if (deltaMs == 0L || afterIndex >= lines.lastIndex) return lines
+        val out = lines.toMutableList()
+        var floor = out[afterIndex].timestampMs
+        for (i in afterIndex + 1..out.lastIndex) {
+            val l = out[i]
+            val newTs = maxOf(l.timestampMs + deltaMs, floor, 0L)
+            val applied = newTs - l.timestampMs
+            out[i] = l.copy(
+                timestampMs = newTs,
+                endTimestampMs = l.endTimestampMs?.let { maxOf(it + applied, newTs + 120L) },
+                words = l.words.map { w ->
+                    val s = (w.startMs + applied).coerceAtLeast(0L)
+                    w.copy(startMs = s, endMs = (w.endMs + applied).coerceAtLeast(s + 60L))
+                }
+            )
+            floor = newTs
+        }
+        return out
+    }
+
     fun toCanonicalLrc(lines: List<LrcLine>): String = buildString {
         lines.sortedBy { it.timestampMs }.forEach { line ->
             val hasNativeWords = line.hasNativeWordTimings && line.words.size > 1

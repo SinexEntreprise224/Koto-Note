@@ -82,6 +82,14 @@ class PlaybackService : MediaSessionService() {
             .setSeekForwardIncrementMs(SEEK_STEP_MS)
             .build()
 
+        // Égaliseur : suit la session audio d'ExoPlayer
+        EqualizerEngine.attach(applicationContext, player.audioSessionId)
+        player.addListener(object : Player.Listener {
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                EqualizerEngine.attach(applicationContext, audioSessionId)
+            }
+        })
+
         val launchIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP
         }
@@ -303,6 +311,7 @@ class PlaybackService : MediaSessionService() {
             screenOffReceiverRegistered = false
         }
         serviceScope.cancel()
+        EqualizerEngine.release()
         mediaSession?.run {
             player.release()
             release()

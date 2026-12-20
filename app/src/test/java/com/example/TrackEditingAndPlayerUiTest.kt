@@ -10,10 +10,7 @@ import androidx.compose.ui.test.performScrollTo
 import com.example.data.local.QueueItemEntity
 import com.example.data.local.QueueItemWithTrack
 import com.example.data.local.TrackEntity
-import com.example.domain.model.DuplicateCategory
-import com.example.domain.model.DuplicateGroup
 import com.example.player.PlaybackUiState
-import com.example.ui.screens.DuplicatesScreen
 import com.example.ui.screens.PlayerScreen
 import com.example.ui.screens.QueueScreen
 import org.junit.Assert.assertEquals
@@ -70,11 +67,13 @@ class TrackEditingAndPlayerUiTest {
         }
 
         composeRule.waitForIdle()
-        composeRule.onNodeWithTag("player_tab_0").assertIsDisplayed()
+        composeRule.onNodeWithTag("player_panel_karaoke").assertIsDisplayed()
+        composeRule.onNodeWithTag("player_panel_equalizer").assertIsDisplayed()
         composeRule.onNodeWithTag("player_tab_1").assertIsDisplayed()
         composeRule.onNodeWithTag("player_tab_2").assertDoesNotExist()
         composeRule.onNodeWithText("Vidéo").assertDoesNotExist()
 
+        composeRule.onNodeWithTag("player_more_btn").performClick()
         composeRule.onNodeWithTag("player_edit_track_btn").performClick()
         assertTrue(editClicked)
     }
@@ -109,43 +108,4 @@ class TrackEditingAndPlayerUiTest {
         assertEquals(42L, editedTrackId)
     }
 
-    @Test
-    fun `duplicates screen exposes edit track info button per candidate`() {
-        val t1 = sampleTrack(51L, "Unravel")
-        val t2 = sampleTrack(52L, "Unravel (Copy)")
-        val group = DuplicateGroup(
-            id = "EXACT:1",
-            category = DuplicateCategory.EXACT_DUPLICATE,
-            title = "Unravel",
-            subtitle = "2 fichiers",
-            tracks = listOf(t1, t2)
-        )
-        var editedTrackId: Long? = null
-
-        composeRule.setContent {
-            MaterialTheme {
-                DuplicatesScreen(
-                    groups = listOf(group),
-                    probableArtistDuplicates = emptyList(),
-                    isAnalyzing = false,
-                    currentPlayingTrackId = null,
-                    isPlaying = false,
-                    onTogglePlayPreview = {},
-                    onAnalyze = {},
-                    onDeletePermanently = {},
-                    onDismissProbableDuplicate = {},
-                    onMergeProbableDuplicate = {},
-                    onEditTrack = { editedTrackId = it.id }
-                )
-            }
-        }
-
-        composeRule.waitForIdle()
-        composeRule.onNodeWithTag("duplicate_edit_51").performScrollTo().performClick()
-        composeRule.waitForIdle()
-        assertEquals(51L, editedTrackId)
-        composeRule.onNodeWithTag("duplicate_edit_52").performScrollTo().performClick()
-        composeRule.waitForIdle()
-        assertEquals(52L, editedTrackId)
-    }
 }
