@@ -49,6 +49,7 @@ import com.example.ui.components.sortTracksByOption
 import com.example.widget.KotoNotePlayerWidget
 import com.example.widget.WidgetSyncManager
 import com.example.worker.SleepScanScheduler
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -135,8 +136,10 @@ class KotoNoteViewModel(application: Application) : AndroidViewModel(application
         .map { list -> list.filter { it.workCategory == WorkCategory.FILM } }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    // Eagerly : calculé hors thread principal dès le lancement, pour que les artistes soient déjà prêts à l'ouverture
+    // de l'onglet au lieu de se construire seulement quand l'écran apparaît.
     val artistPlaylists: StateFlow<List<ArtistPlaylistGroup>> = repo.dynamicArtistPlaylistsFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val personalPlaylists: StateFlow<List<PersonalPlaylistEntity>> = repo.personalPlaylistsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -390,6 +393,15 @@ class KotoNoteViewModel(application: Application) : AndroidViewModel(application
     private var autoResearchJob: Job? = null
     private var profileResearchJob: Job? = null
 
+    /**
+     * Les traqueurs locaux (nettoyage des titres, anime-artiste, cohérence) réécrivent la base : tant qu'ils tournent,
+     * chaque écriture relance le calcul des listes. On les repousse en arrière-plan, une fois les artistes affichés.
+     */
+    private suspend fun awaitUiSettled() {
+        withTimeoutOrNull(6_000) { artistPlaylists.first { it.isNotEmpty() } }
+        delay(1_500)
+    }
+
     init {
         playerController.connect()
         viewModelScope.launch {
@@ -425,6 +437,7 @@ class KotoNoteViewModel(application: Application) : AndroidViewModel(application
             // Nettoyage unique des titres/artistes pour la recherche (versionné : relancer en changeant la clé)
             val prefs = app.getSharedPreferences("kotonote_oneshots", android.content.Context.MODE_PRIVATE)
             if (!prefs.getBoolean("title_cleanup_v4", false)) {
+                awaitUiSettled()
                 val ok = runCatching { repo.runAllLocalTrackersSilently(includeConsistency = true) }
                     .onFailure { android.util.Log.e("KotoOneShot", "title_cleanup_v4 a échoué", it) }
                     .isSuccess
@@ -433,6 +446,7 @@ class KotoNoteViewModel(application: Application) : AndroidViewModel(application
         }
         viewModelScope.launch {
             if (repo.sleepDataStore.recordAppLaunchAndShouldRunLocalTrackers()) {
+                awaitUiSettled()
                 runCatching { repo.runAllLocalTrackersSilently(includeConsistency = true) }
             }
         }

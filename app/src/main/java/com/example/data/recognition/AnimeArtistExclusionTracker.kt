@@ -18,6 +18,9 @@ object AnimeArtistExclusionTracker {
         """(?i)\s*(?:[-:|~]\s*)?(?:original\s+soundtrack|soundtrack|ost|opening|ending|insert\s+song|themes?|music|season\s*\d+|saison\s*\d+|part\s*\d+|cour\s*\d+|final\s+season|the\s+final|the\s+movie|movie|film|ova|oad|special|s\d{1,2})\s*$"""
     )
 
+    private val parenWorkTagRegex = Regex("""\([^)]*(?:season|saison|ost|opening|ending|tv|movie|film|ova|version)[^)]*\)""", RegexOption.IGNORE_CASE)
+    private val bracketTagRegex = Regex("""\[[^]]*]""")
+    private val multiSpaceRegex = Regex("""\s+""")
     private val trailingNumberOrPunctRegex = Regex("""[\s\-:~_]*\d{1,2}\s*$""")
 
     data class WorkMatchResult(
@@ -27,12 +30,60 @@ object AnimeArtistExclusionTracker {
         val reason: String = "exact"
     )
 
+    internal fun letterHistogram(s: String): IntArray {
+        val h = IntArray(64)
+        for (ch in s) h[ch.code and 63]++
+        return h
+    }
+
+    /** Vrai si les deux chaînes partagent assez de lettres pour qu'une similarité >= ~75 % reste possible. */
+    private fun mayBeSimilar(a: IntArray, aLen: Int, b: IntArray, bLen: Int): Boolean {
+        var common = 0
+        for (i in 0 until 64) common += minOf(a[i], b[i])
+        return common * 100 >= 60 * maxOf(aLen, bLen)
+    }
+
+    internal class WorkVariant(
+        val text: String,
+        val fold: String,
+        val key: String,
+        val tokens: List<String>,
+        val compact: String
+    ) {
+        /** Histogramme de lettres (64 cases par hachage) pour écarter vite les noms sans lettres en commun. */
+        val letters: IntArray = letterHistogram(compact)
+    }
+
+    internal class WorkIndexEntry(val name: String, val category: WorkCategory, val variants: List<WorkVariant>)
+
     data class WorkForbiddenCorpus(
         val exactLowerKeys: Set<String>,
         val normalizedKeys: Set<String>,
         val foldedKeys: Set<String>,
         val registeredWorks: List<Pair<String, WorkCategory>>
     ) {
+        /**
+         * Variantes (alias, forme repliée, jetons…) de chaque œuvre, calculées UNE fois par corpus au lieu d'être
+         * recalculées pour chaque artiste testé : c'était ce qui rendait la liste des artistes très longue à apparaître.
+         */
+        internal val workIndex: List<WorkIndexEntry> by lazy(LazyThreadSafetyMode.PUBLICATION) {
+            registeredWorks.map { (workName, category) ->
+                val variants = (listOf(workName, stripWorkDecorations(workName)) +
+                    V3NormalizationEngine.allKnownAliasesFor(workName))
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() }
+                    .distinct()
+                    .mapNotNull { wv ->
+                        val wFold = V3NormalizationEngine.foldForComparison(wv)
+                        val wNorm = NameSimilarity.normalize(wv)
+                        val wKey = wFold.ifBlank { wNorm }
+                        if (wKey.length < 3) return@mapNotNull null
+                        WorkVariant(wv, wFold, wKey, tokenizeMeaningful(wKey), wKey.replace(" ", ""))
+                    }
+                WorkIndexEntry(workName, category, variants)
+            }
+        }
+
         companion object {
             val EMPTY = WorkForbiddenCorpus(
                 exactLowerKeys = emptySet(),
@@ -164,6 +215,7 @@ object AnimeArtistExclusionTracker {
 
         val candTokens = tokenizeMeaningful(candFold.ifBlank { candNorm })
         val candCompact = (candFold.ifBlank { candNorm }).replace(" ", "")
+        val candLetters = letterHistogram(candCompact)
 
         // Contextual signal boost from tracks tied to this suspicious artist
         val hasAnimeContextOnTracks = associatedTracks.isNotEmpty() && associatedTracks.any { t ->
@@ -174,20 +226,15 @@ object AnimeArtistExclusionTracker {
 
         var bestResult: WorkMatchResult? = null
 
-        for ((workName, category) in corpus.registeredWorks) {
-            val workVariants = (listOf(workName, stripWorkDecorations(workName)) +
-                V3NormalizationEngine.allKnownAliasesFor(workName))
-                .map { it.trim() }
-                .filter { it.isNotBlank() }
-                .distinct()
+        for (entry in corpus.workIndex) {
+            val workName = entry.name
+            val category = entry.category
 
-            for (wv in workVariants) {
-                val wFold = V3NormalizationEngine.foldForComparison(wv)
-                val wNorm = NameSimilarity.normalize(wv)
-                val wKey = wFold.ifBlank { wNorm }
-                if (wKey.length < 3) continue
-                val wTokens = tokenizeMeaningful(wKey)
-                val wCompact = wKey.replace(" ", "")
+            for (variant in entry.variants) {
+                val wv = variant.text
+                val wFold = variant.fold
+                val wTokens = variant.tokens
+                val wCompact = variant.compact
 
                 var score = 0
                 var reason = ""
@@ -237,7 +284,12 @@ object AnimeArtistExclusionTracker {
                 }
 
                 // Fuzzy orthographic similarity (catches typos like Shippuuden, Kiojin, Kimetsu no Yaba)
-                if (candCompact.length >= 5 && wCompact.length >= 5) {
+                // Élagage : une ressemblance orthographique >= 75 % exige des longueurs comparables ; on évite ainsi
+                // des milliers de comparaisons Jaro-Winkler/Levenshtein inutiles (artiste × œuvre × alias).
+                if (candCompact.length >= 5 && wCompact.length >= 5 &&
+                    minOf(candCompact.length, wCompact.length) * 100 >= 55 * maxOf(candCompact.length, wCompact.length) &&
+                    mayBeSimilar(candLetters, candCompact.length, variant.letters, wCompact.length)
+                ) {
                     val eval = NameSimilarity.evaluatePair(candBase, wv)
                     if (eval != null && eval.similarityPercent > score) {
                         score = eval.similarityPercent
@@ -337,10 +389,10 @@ object AnimeArtistExclusionTracker {
         var cur = raw.trim()
         repeat(3) {
             val next = cur
-                .replace(Regex("""\([^)]*(?:season|saison|ost|opening|ending|tv|movie|film|ova|version)[^)]*\)""", RegexOption.IGNORE_CASE), " ")
-                .replace(Regex("""\[[^]]*]"""), " ")
+                .replace(parenWorkTagRegex, " ")
+                .replace(bracketTagRegex, " ")
                 .replace(workSuffixStripRegex, "")
-                .replace(Regex("""\s+"""), " ")
+                .replace(multiSpaceRegex, " ")
                 .trim()
             if (next == cur) return@repeat
             cur = next
