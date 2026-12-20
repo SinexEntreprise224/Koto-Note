@@ -13,40 +13,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
-private val KotoDarkColorScheme = darkColorScheme(
-    primary = VinylAmber,
-    onPrimary = NocturneOnAccent,
-    primaryContainer = Color(0xFF152F22),          // accent à 14 % sur la surface
-    onPrimaryContainer = ConfidenceMint,
-    secondary = StudioCyan,
-    onSecondary = Color(0xFF04202F),
-    secondaryContainer = Color(0xFF152F22),        // sélection = accent (un seul accent, comme Downtify)
-    onSecondaryContainer = ConfidenceMint,
-    tertiary = OstCoral,
-    onTertiary = Color(0xFF3A0F0A),
-    tertiaryContainer = Color(0xFF3A1E1B),
-    onTertiaryContainer = Color(0xFFFFD9D4),
-    background = ObsidianBg,
-    onBackground = DarkTextPrimary,
-    surface = SlateSurface,
-    onSurface = DarkTextPrimary,
-    surfaceVariant = SlateSurfaceElevated,
-    onSurfaceVariant = DarkTextSecondary,
-    surfaceTint = VinylAmber,
-    surfaceContainerLowest = ObsidianBg,
-    surfaceContainerLow = Color(0xFF0F1012),       // --c-side
-    surfaceContainer = SlateSurface,
-    surfaceContainerHigh = SlateSurfaceElevated,
-    surfaceContainerHighest = SlateSurfaceHighest,
-    inverseSurface = DarkTextPrimary,
-    inverseOnSurface = ObsidianBg,
-    inversePrimary = VinylAmberDark,
-    outline = HairlineDivider,
-    outlineVariant = Color(0xFF1F2025),            // --c-line-2
-    error = NocturneDanger,
-    onError = Color(0xFF2A0A0A)
-)
-
 private val KotoLightColorScheme = lightColorScheme(
     primary = VinylAmberDark,
     onPrimary = Color.White,
@@ -113,21 +79,21 @@ private val KotoGreyColorScheme = darkColorScheme(
     onError = Color(0xFF2A0A0A)
 )
 
-/** Thème choisi : sombre (défaut), gris ou clair. Persisté dans les préférences, lu par [KotoNoteTheme]. */
+/** Thème choisi : gris (défaut) ou clair. Persisté dans les préférences, lu par [KotoNoteTheme]. */
 enum class KotoThemeMode(val label: String) {
-    DARK("Sombre"), GREY("Gris"), LIGHT("Clair");
+    GREY("Gris"), LIGHT("Clair");
     val isDark: Boolean get() = this != LIGHT
 }
 
 object ThemeState {
     private const val PREFS = "kotonote_ui"
     private const val KEY = "theme_mode"
-    var mode by mutableStateOf(KotoThemeMode.DARK)
+    var mode by mutableStateOf(KotoThemeMode.GREY)
         private set
 
     fun load(context: Context) {
         val saved = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null)
-        mode = runCatching { KotoThemeMode.valueOf(saved.orEmpty()) }.getOrDefault(KotoThemeMode.DARK)
+        mode = runCatching { KotoThemeMode.valueOf(saved.orEmpty()) }.getOrDefault(KotoThemeMode.GREY)
     }
 
     fun set(context: Context, newMode: KotoThemeMode) {
@@ -151,7 +117,6 @@ fun KotoNoteTheme(
     content: @Composable () -> Unit
 ) {
     val colorScheme = when (mode) {
-        KotoThemeMode.DARK -> KotoDarkColorScheme
         KotoThemeMode.GREY -> KotoGreyColorScheme
         KotoThemeMode.LIGHT -> KotoLightColorScheme
     }
