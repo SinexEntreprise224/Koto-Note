@@ -1179,7 +1179,7 @@ fun MiniPlayerBar(
     var expanded by remember { mutableStateOf(false) }
 
     Surface(
-        color = MaterialTheme.colorScheme.surface,
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
         shape = RoundedCornerShape(18.dp),
         shadowElevation = 10.dp,
         border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),

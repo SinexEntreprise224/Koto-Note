@@ -1,5 +1,10 @@
 package com.example.ui.navigation
 
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.fadeIn
 import android.content.Intent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -266,7 +271,7 @@ fun KotoNoteAppScaffold(
             gesturesEnabled = isHome || isLibraryRoot || isQueueTab || drawerState.isOpen,
             drawerContent = {
                 androidx.compose.material3.ModalDrawerSheet(
-                    drawerContainerColor = MaterialTheme.colorScheme.surface,
+                    drawerContainerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
                     modifier = Modifier.testTag("app_drawer")
                 ) {
             Column(
@@ -417,7 +422,12 @@ fun KotoNoteAppScaffold(
                         NavHost(
                             navController = navController,
                             startDestination = HomeRoute,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f),
+                            // Transitions courtes : fondu + léger glissement (peu coûteux, rien de bloquant)
+                            enterTransition = { fadeIn(tween(220)) + slideInHorizontally(tween(260)) { it / 14 } },
+                            exitTransition = { fadeOut(tween(140)) },
+                            popEnterTransition = { fadeIn(tween(220)) + slideInHorizontally(tween(260)) { -it / 14 } },
+                            popExitTransition = { fadeOut(tween(140)) + slideOutHorizontally(tween(220)) { it / 14 } }
                         ) {
                             composable<HomeRoute> {
                                 val allTracks by viewModel.allTracks.collectAsStateWithLifecycle()

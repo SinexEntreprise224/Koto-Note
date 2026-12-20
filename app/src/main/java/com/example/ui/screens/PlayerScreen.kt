@@ -392,8 +392,14 @@ fun PlayerScreen(
         }
         val bodyBlock: @Composable ColumnScope.() -> Unit = {
             // Corps : pochette, paroles ou détails (comme les panneaux de Downtify)
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                androidx.compose.animation.Crossfade(
+                    targetState = shownPanel,
+                    animationSpec = androidx.compose.animation.core.tween(220),
+                    label = "player_panel"
+                ) { sp ->
             when {
-                shownPanel == PlayerPanel.LYRICS || shownPanel == PlayerPanel.KARAOKE -> {
+                sp == PlayerPanel.LYRICS || sp == PlayerPanel.KARAOKE -> {
                     val lines = remember(playback.parsedLrcLines, track.syncedLyricsLrc) {
                         playback.parsedLrcLines.ifEmpty {
                             SyncedLyricsCodec.parseSynced(track.syncedLyricsLrc)
@@ -415,35 +421,33 @@ fun PlayerScreen(
                         onSeekTo = onSeekTo,
                         onEditLyricLine = { idx, text, ts -> onEditLyricLine(track, idx, text, ts) },
                         onDeleteLyricLine = { idx -> onDeleteLyricLine(track, idx) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
+                        modifier = Modifier.fillMaxSize()
                     )
                 }
 
-                shownPanel == PlayerPanel.QUEUE -> {
+                sp == PlayerPanel.QUEUE -> {
                     PlayerQueuePanel(
                         items = upNext,
                         current = track,
                         onPlayAt = onPlayUpNext,
                         onRemove = onRemoveUpNext,
                         onOpenFullQueue = onOpenQueue,
-                        modifier = Modifier.weight(1f).fillMaxWidth()
+                        modifier = Modifier.fillMaxSize()
                     )
                 }
 
-                shownPanel == PlayerPanel.EQUALIZER -> {
+                sp == PlayerPanel.EQUALIZER -> {
                     PlayerEqualizerPanel(
                         accent = accentSoft,
-                        modifier = Modifier.weight(1f).fillMaxWidth()
+                        modifier = Modifier.fillMaxSize()
                     )
                 }
 
-                shownPanel == PlayerPanel.DETAILS -> {
+                sp == PlayerPanel.DETAILS -> {
                     PlayerDetailsPanel(
                         track = track,
                         onOpenIdentify = onOpenIdentify,
-                        modifier = Modifier.weight(1f).fillMaxWidth()
+                        modifier = Modifier.fillMaxSize()
                     )
                 }
 
@@ -463,9 +467,7 @@ fun PlayerScreen(
                     val previewAlpha = (abs(animatedOffsetX) / swipeThresholdPx).coerceIn(0f, 1f)
 
                     androidx.compose.foundation.layout.BoxWithConstraints(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
+                        modifier = Modifier.fillMaxSize()
                             .pointerInput(track.id) {
                                 detectHorizontalDragGestures(
                                     onDragEnd = {
@@ -595,7 +597,8 @@ fun PlayerScreen(
                     }
                 }
             }
-
+                }
+            }
         }
         val footerBlock: @Composable () -> Unit = {
             Column(modifier = Modifier.fillMaxWidth()) {
