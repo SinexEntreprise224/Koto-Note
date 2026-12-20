@@ -370,10 +370,13 @@ class AudioMetadataEngine(private val context: Context) {
         }.getOrNull()
     }
 
+    private val MAX_SIDECAR_LRC_BYTES = 512L * 1024L
+
     private fun findSiblingLrc(audioFile: File): String? {
         if (!audioFile.exists()) return null
         val lrcFile = File(audioFile.parentFile, "${audioFile.nameWithoutExtension}.lrc")
         if (!lrcFile.exists() || !lrcFile.canRead()) return null
+        if (lrcFile.length() > MAX_SIDECAR_LRC_BYTES) return null
         return runCatching { lrcFile.readText(Charsets.UTF_8) }
             .getOrNull()
             ?.takeIf { SyncedLyricsCodec.hasValidSyncedTimecodes(it) }

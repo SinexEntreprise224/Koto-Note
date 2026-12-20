@@ -16,7 +16,25 @@ enum class SourceFieldCategory {
  */
 object SourceRotationCodec {
 
+    /** Exclusion après un premier rejet. */
     const val SOURCE_COOLDOWN_MS: Long = 24L * 60L * 60L * 1000L
+
+    /** Exclusion croissante : 24 h, puis 72 h, puis 7 jours dès le 3e rejet de la même source. */
+    private val ESCALATING_COOLDOWNS_MS = longArrayOf(
+        SOURCE_COOLDOWN_MS,
+        3L * SOURCE_COOLDOWN_MS,
+        7L * SOURCE_COOLDOWN_MS
+    )
+
+    /** Un rejet est « oublié » (compteur remis à zéro) 30 jours après le dernier. */
+    const val STRIKE_MEMORY_MS: Long = 30L * 24L * 60L * 60L * 1000L
+
+    // Compteur de rejets stocké dans le même objet JSON sous la clé "#SOURCE" (absent = 1 rejet) :
+    // les anciennes sauvegardes restent lisibles telles quelles.
+    private const val STRIKE_PREFIX = "#"
+
+    fun cooldownForStrikes(strikes: Int): Long =
+        ESCALATING_COOLDOWNS_MS[(strikes - 1).coerceIn(0, ESCALATING_COOLDOWNS_MS.lastIndex)]
 
     object Sources {
         const val LRCLIB = "LRCLIB"
@@ -93,7 +111,10 @@ object SourceRotationCodec {
         val root = parseObjectSafe(track.rejectedSourcesJson)
         val catObj = root.optJSONObject(category.name) ?: JSONObject()
         pruneObjectInPlace(catObj, nowMs)
+        val previousTs = catObj.optLong(cleanSource, 0L)
+        val strikes = if (previousTs > 0L) strikesOf(catObj, cleanSource) + 1 else 1
         catObj.put(cleanSource, nowMs)
+        if (strikes > 1) catObj.put(STRIKE_PREFIX + cleanSource, strikes) else catObj.remove(STRIKE_PREFIX + cleanSource)
         root.put(category.name, catObj)
         return track.copy(rejectedSourcesJson = root.toString())
     }
@@ -111,8 +132,9 @@ object SourceRotationCodec {
             val keys = catObj.keys()
             while (keys.hasNext()) {
                 val src = keys.next()
+                if (src.startsWith(STRIKE_PREFIX)) continue
                 val ts = catObj.optLong(src, 0L)
-                if (ts > 0L && (nowMs - ts) < SOURCE_COOLDOWN_MS) {
+                if (ts > 0L && (nowMs - ts) < cooldownForStrikes(strikesOf(catObj, src.uppercase()))) {
                     active += src.uppercase()
                 }
             }
@@ -146,15 +168,30 @@ object SourceRotationCodec {
         return runCatching { JSONObject(raw) }.getOrElse { JSONObject() }
     }
 
+    private fun strikesOf(catObj: JSONObject, source: String): Int =
+        catObj.optInt(STRIKE_PREFIX + source, 1).coerceAtLeast(1)
+
+    /**
+     * Les entrées restent en mémoire (inactives après leur exclusion) pendant [STRIKE_MEMORY_MS]
+     * afin que la durée s'allonge si la même source est rejetée de nouveau.
+     */
     private fun pruneObjectInPlace(catObj: JSONObject, nowMs: Long) {
         val expired = mutableListOf<String>()
         val keys = catObj.keys()
         while (keys.hasNext()) {
             val k = keys.next()
+            if (k.startsWith(STRIKE_PREFIX)) continue
             val ts = catObj.optLong(k, 0L)
-            if (ts <= 0L || (nowMs - ts) >= SOURCE_COOLDOWN_MS) {
+            if (ts <= 0L || (nowMs - ts) >= STRIKE_MEMORY_MS) {
                 expired += k
+                expired += STRIKE_PREFIX + k
             }
+        }
+        // compteurs orphelins
+        val keys2 = catObj.keys()
+        while (keys2.hasNext()) {
+            val k = keys2.next()
+            if (k.startsWith(STRIKE_PREFIX) && !catObj.has(k.removePrefix(STRIKE_PREFIX))) expired += k
         }
         expired.forEach { catObj.remove(it) }
     }

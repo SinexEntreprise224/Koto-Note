@@ -67,7 +67,7 @@ class KotoNoteConverters {
         MaintenanceCheckpointEntity::class,
         InternalConflictAuditEntity::class
     ],
-    version = 9,
+    version = 10,
     exportSchema = false
 )
 @TypeConverters(KotoNoteConverters::class)
@@ -270,6 +270,12 @@ abstract class KotoNoteDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                addColumnIfMissing(db, "tracks", "isrc", "ALTER TABLE tracks ADD COLUMN isrc TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         val MIGRATION_8_9 = object : Migration(8, 9) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 addColumnIfMissing(db, "tracks", "rejectedSourcesJson", "ALTER TABLE tracks ADD COLUMN rejectedSourcesJson TEXT NOT NULL DEFAULT ''")
@@ -309,7 +315,8 @@ abstract class KotoNoteDatabase : RoomDatabase() {
                         MIGRATION_5_6,
                         MIGRATION_6_7,
                         MIGRATION_7_8,
-                        MIGRATION_8_9
+                        MIGRATION_8_9,
+                        MIGRATION_9_10
                     )
                     .fallbackToDestructiveMigration(dropAllTables = true)
                     .build().also { INSTANCE = it }

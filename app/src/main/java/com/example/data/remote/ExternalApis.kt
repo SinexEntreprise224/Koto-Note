@@ -5,7 +5,6 @@ import com.squareup.moshi.JsonClass
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import okhttp3.OkHttpClient
-import okhttp3.logging.HttpLoggingInterceptor
 import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
 import retrofit2.http.Body
@@ -164,7 +163,21 @@ interface MusicBrainzApi {
         @Query("limit") limit: Int = 5,
         @Query("fmt") fmt: String = "json"
     ): MbArtistSearchResponse
+
+    /** Les enregistrements qui portent cet ISRC (recoupement de l'identité). */
+    @GET("ws/2/isrc/{isrc}")
+    suspend fun lookupIsrc(
+        @Path("isrc") isrc: String,
+        @Query("inc") inc: String = "artist-credits",
+        @Query("fmt") fmt: String = "json"
+    ): MbIsrcResponse
 }
+
+@JsonClass(generateAdapter = true)
+data class MbIsrcResponse(
+    val isrc: String? = null,
+    val recordings: List<MbRecording> = emptyList()
+)
 
 // ==================== ITUNES SEARCH ====================
 
@@ -405,6 +418,8 @@ data class DeezerTrack(
     @Json(name = "title_short") val titleShort: String? = null,
     val duration: Int? = null,
     val preview: String? = null,
+    val isrc: String? = null,
+    @Json(name = "release_date") val releaseDate: String? = null,
     val artist: DeezerArtist? = null,
     val album: DeezerAlbum? = null
 )
@@ -467,6 +482,14 @@ interface DeezerApi {
         @Query("q") query: String,
         @Query("limit") limit: Int = 10
     ): DeezerAlbumSearchResponse
+
+    /** Le morceau d'un ISRC (`track/isrc:USCM51600061`) : retrouve l'enregistrement sans passer par les noms. */
+    @GET("track/isrc:{code}")
+    suspend fun getTrackByIsrc(@Path("code") code: String): DeezerTrack
+
+    /** Fiche complète d'un morceau (contient l'ISRC, absent de certaines listes). */
+    @GET("track/{id}")
+    suspend fun getTrack(@Path("id") id: Long): DeezerTrack
 
     @GET("album/{id}/tracks")
     suspend fun getAlbumTracks(
@@ -588,86 +611,6 @@ interface AniListApi {
 
 // ==================== LYRICS.OVH ====================
 
-@JsonClass(generateAdapter = true)
-data class LyricsOvhSuggestResponse(
-    val data: List<LyricsOvhSuggestItem> = emptyList()
-)
-
-@JsonClass(generateAdapter = true)
-data class LyricsOvhSuggestItem(
-    val id: Long = 0,
-    val title: String? = null,
-    val artist: DeezerArtist? = null
-)
-
-@JsonClass(generateAdapter = true)
-data class LyricsOvhLyricsResponse(
-    val lyrics: String? = null,
-    val error: String? = null
-)
-
-interface LyricsOvhApi {
-    @GET("suggest/{search}")
-    suspend fun suggest(@Path("search") search: String): LyricsOvhSuggestResponse
-
-    @GET("{artist}/{title}")
-    suspend fun getLyrics(
-        @Path("artist") artist: String,
-        @Path("title") title: String
-    ): LyricsOvhLyricsResponse
-}
-
-// ==================== LIRIQO MULTI-SOURCE ====================
-
-@JsonClass(generateAdapter = true)
-data class LiriQoLineWord(
-    val time: Long? = null,
-    val startTimeMs: Long? = null,
-    val duration: Long? = null,
-    val words: String? = null,
-    val text: String? = null
-)
-
-@JsonClass(generateAdapter = true)
-data class LiriQoLineItem(
-    val time: Long? = null,
-    val startTimeMs: Long? = null,
-    val words: String? = null,
-    val text: String? = null,
-    val line: String? = null,
-    val syllables: List<LiriQoLineWord> = emptyList(),
-    val wordTimings: List<LiriQoLineWord> = emptyList()
-)
-
-@JsonClass(generateAdapter = true)
-data class LiriQoResponse(
-    val error: Boolean? = null,
-    val syncType: String? = null,
-    val syncedLyrics: String? = null,
-    val lrc: String? = null,
-    val lines: List<LiriQoLineItem> = emptyList(),
-    val artist: String? = null,
-    val title: String? = null
-)
-
-interface LiriQoApi {
-    @GET("lyrics")
-    suspend fun fetchLyricsJson(
-        @Query("title") title: String,
-        @Query("artist") artist: String,
-        @Query("duration") durationSeconds: Int? = null,
-        @Query("format") format: String = "json"
-    ): LiriQoResponse
-
-    @GET("lyrics")
-    suspend fun fetchLyricsLrc(
-        @Query("title") title: String,
-        @Query("artist") artist: String,
-        @Query("duration") durationSeconds: Int? = null,
-        @Query("format") format: String = "lrc"
-    ): okhttp3.ResponseBody
-}
-
 // ==================== CLIENT PROVIDER ====================
 
 object NetworkModule {
@@ -695,11 +638,21 @@ object NetworkModule {
             .build()
     }
 
+    @Volatile
+    private var httpCacheDir: java.io.File? = null
+
+    /** À appeler une fois depuis `Application.onCreate` pour activer le cache disque HTTP (50 Mo). */
+    fun init(cacheRoot: java.io.File) {
+        if (httpCacheDir == null) httpCacheDir = java.io.File(cacheRoot, "http")
+    }
+
+    /** Vide le cache HTTP (ex. relance volontaire d'une recherche depuis zéro). */
+    fun clearHttpCache() {
+        runCatching { okHttpClient.cache?.evictAll() }
+    }
+
     val okHttpClient: OkHttpClient by lazy {
-        val logging = HttpLoggingInterceptor().apply {
-            level = HttpLoggingInterceptor.Level.BASIC
-        }
-        OkHttpClient.Builder()
+        val builder = OkHttpClient.Builder()
             .addInterceptor { chain ->
                 val req = chain.request().newBuilder()
                     .header("User-Agent", USER_AGENT)
@@ -708,10 +661,12 @@ object NetworkModule {
                     .build()
                 chain.proceed(req)
             }
-            .addInterceptor(logging)
-            .connectTimeout(10, TimeUnit.SECONDS)
-            .readTimeout(15, TimeUnit.SECONDS)
-            .build()
+            .addInterceptor(HostPolicyInterceptor())
+            .addNetworkInterceptor(ForceCacheInterceptor())
+            .connectTimeout(8, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
+        httpCacheDir?.let { builder.cache(okhttp3.Cache(it, 50L * 1024L * 1024L)) }
+        builder.build()
     }
 
     private fun buildRetrofit(baseUrl: String): Retrofit =
@@ -722,8 +677,6 @@ object NetworkModule {
             .build()
 
     val lrclibApi: LrclibApi by lazy { buildRetrofit("https://lrclib.net/").create(LrclibApi::class.java) }
-    val lyricsOvhApi: LyricsOvhApi by lazy { buildRetrofit("https://api.lyrics.ovh/v1/").create(LyricsOvhApi::class.java) }
-    val liriQoApi: LiriQoApi by lazy { buildRetrofit("https://api.liriqo-alfarrizi.my.id/v1/").create(LiriQoApi::class.java) }
     val musicBrainzApi: MusicBrainzApi by lazy { buildRetrofit("https://musicbrainz.org/").create(MusicBrainzApi::class.java) }
     val itunesApi: ITunesApi by lazy { buildRetrofit("https://itunes.apple.com/").create(ITunesApi::class.java) }
     val animeThemesApi: AnimeThemesApi by lazy { buildRetrofit("https://api.animethemes.moe/").create(AnimeThemesApi::class.java) }

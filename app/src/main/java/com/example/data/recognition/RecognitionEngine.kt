@@ -1,11 +1,14 @@
 package com.example.data.recognition
 
+import com.example.data.remote.ProviderGate
+import com.example.data.metadata.IsrcTagReader
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import com.example.data.local.TrackEntity
 import com.example.data.local.computeCompleteness
 import com.example.data.local.lockedManualFields
+import com.example.data.local.featsOrParsed
 import com.example.data.lyrics.FrenchTransliterator
 import com.example.data.lyrics.LyricsAggregator
 import com.example.data.lyrics.SyncedLyricsCodec
@@ -164,6 +167,14 @@ class RecognitionEngine(
         track: TrackEntity,
         modeOverride: RecognitionMode? = null
     ): TrackEntity = withContext(Dispatchers.IO) {
+        val manuallyLocked = track.lockedManualFields().isNotEmpty() || track.modeValidated
+        if (!manuallyLocked && FilenameCanonicalizer.isLikelyNonMusic(track.fileName)) {
+            // Message vocal, note WhatsApp, appel, ID Telegram… : aucune requête réseau.
+            return@withContext track.copy(
+                researchAttempts = FilenameCanonicalizer.NON_MUSIC_ATTEMPTS,
+                lastAnalyzedAt = System.currentTimeMillis()
+            )
+        }
         val baseTrack = SourceRotationCodec.pruneExpiredRejections(track)
         val registeredWorks = runCatching { registeredWorkNamesProvider() }.getOrDefault(emptySet())
         val workCorpus = AnimeArtistExclusionTracker.buildCorpus(
@@ -196,7 +207,7 @@ class RecognitionEngine(
                 sanitizeArtistCandidate(candidateArtist, workCorpus, safeWork)
             }
             val safeVersion = if (ManualLockField.VERSION in locks) track.versionTag else (track.versionTag ?: structured?.version)
-            val safeFeats = track.featuredArtists.ifBlank { structured?.featuredArtists?.joinToString(", ").orEmpty() }
+            val safeFeats = track.featsOrParsed(structured?.featuredArtists?.joinToString(", ").orEmpty())
             val safeWorkTypeLabel = when (structured?.workType) {
                 WorkTypeV3.FILM -> "Film"
                 WorkTypeV3.SERIES -> "Série"
@@ -763,7 +774,7 @@ class RecognitionEngine(
             if (finalType == AnimeThemeType.OST || finalType == AnimeThemeType.INSERT_SONG) null else resolvedNumber
         }
         val finalVersion = if (ManualLockField.VERSION in locks) track.versionTag else (track.versionTag ?: structured?.version)
-        val finalFeats = track.featuredArtists.ifBlank { structured?.featuredArtists?.joinToString(", ").orEmpty() }
+        val finalFeats = track.featsOrParsed(structured?.featuredArtists?.joinToString(", ").orEmpty())
 
         val updated = track.copy(
             recognitionMode = RecognitionMode.ANIME,
@@ -841,6 +852,32 @@ class RecognitionEngine(
         var artistSourceId = SourceRotationCodec.getResolvedSource(track, SourceFieldCategory.ARTIST)
         var metaSourceId = SourceRotationCodec.getResolvedSource(track, SourceFieldCategory.METADATA)
 
+        // 1) ISRC : le code du tag identifie l'enregistrement sans dépendre du nom de fichier (méthode Downtify).
+        var verdict = IdentityGate.Verdict.UNKNOWN
+        var foundIsrc = IdentityGate.normalizeIsrc(track.isrc)
+            .ifEmpty { IsrcTagReader.read(java.io.File(track.filePath), track.format) }
+        var isrcSources: List<String> = emptyList()
+        val byIsrc = if (foundIsrc.isNotEmpty() && SourceRotationCodec.Sources.DEEZER !in excludedArt) {
+            resolveByIsrc(foundIsrc, track.durationMs)
+        } else null
+        if (byIsrc != null) {
+            verdict = IdentityGate.Verdict.ISRC_CONFIRMED
+            isrcSources = byIsrc.sources
+            resolvedTitle = byIsrc.title
+            resolvedArtist = sanitizeArtistCandidate(byIsrc.artist, workCorpus, clues.verifiedWorkTitle).ifBlank { resolvedArtist }
+            if (resolvedAlbum.isBlank()) resolvedAlbum = byIsrc.album.orEmpty()
+            if (resolvedYear == null) resolvedYear = byIsrc.year
+            if (artworkUrl.isNullOrBlank() && !byIsrc.artworkUrl.isNullOrBlank()) {
+                artworkUrl = byIsrc.artworkUrl
+                artSourceId = SourceRotationCodec.Sources.DEEZER
+            }
+            metaSourceId = SourceRotationCodec.Sources.DEEZER
+            modeValidated = true
+            score += 60
+        }
+
+        // 2) Sans ISRC exploitable : recherche par noms, avec la règle « même enregistrement » de Downtify.
+        if (byIsrc == null) {
         for (variant in clues.cleanTitleVariants) {
             val cross = crossEnrichAudioSources(
                 title = variant,
@@ -874,9 +911,18 @@ class RecognitionEngine(
                     artSourceId = cross.artworkSourceId
                 }
                 modeValidated = true
-                score += 45
+                if (cross.strict) {
+                    verdict = IdentityGate.Verdict.SAME_RECORDING
+                    score += 45
+                    cross.isrc?.let { foundIsrc = it }
+                } else {
+                    verdict = IdentityGate.Verdict.APPROXIMATE
+                    score += 30
+                }
                 break
             }
+        }
+
         }
 
         val lrcRes = fetchLyricsWithFallback(
@@ -935,7 +981,7 @@ class RecognitionEngine(
             animeTitle = null,
             animeSeasonOrArc = null,
             versionTag = if (ManualLockField.VERSION in locks) track.versionTag else (track.versionTag ?: structured?.version),
-            featuredArtists = track.featuredArtists.ifBlank { structured?.featuredArtists?.joinToString(", ").orEmpty() },
+            featuredArtists = track.featsOrParsed(structured?.featuredArtists?.joinToString(", ").orEmpty()),
             metadataSource = track.metadataSource.ifBlank { structured?.metadataSource.orEmpty() },
             filenameSource = track.filenameSource.ifBlank { structured?.filenameSource.orEmpty() },
             artworkLocalPath = cachedArt,
@@ -968,7 +1014,13 @@ class RecognitionEngine(
         return withSources.copy(
             confidenceScore = finalScore,
             confidenceStatus = if (track.confidenceStatus == ConfidenceStatus.CONFIRMED_USER) ConfidenceStatus.CONFIRMED_USER else finalizeConfidenceStatus(finalScore, comp),
-            identificationExplanation = ""
+            identificationExplanation = when (verdict) {
+                IdentityGate.Verdict.ISRC_CONFIRMED -> "${verdict.label} $foundIsrc · ${isrcSources.joinToString(" + ")}"
+                IdentityGate.Verdict.SAME_RECORDING -> verdict.label
+                IdentityGate.Verdict.APPROXIMATE -> verdict.label + " — à vérifier"
+                IdentityGate.Verdict.UNKNOWN -> ""
+            },
+            isrc = foundIsrc
         )
     }
 
@@ -1140,7 +1192,7 @@ class RecognitionEngine(
             animeThemeType = AnimeThemeType.OST,
             animeThemeNumber = null,
             versionTag = if (ManualLockField.VERSION in locks) track.versionTag else (track.versionTag ?: structured?.version),
-            featuredArtists = track.featuredArtists.ifBlank { structured?.featuredArtists?.joinToString(", ").orEmpty() },
+            featuredArtists = track.featsOrParsed(structured?.featuredArtists?.joinToString(", ").orEmpty()),
             metadataSource = track.metadataSource.ifBlank { structured?.metadataSource.orEmpty() },
             filenameSource = track.filenameSource.ifBlank { structured?.filenameSource.orEmpty() },
             artworkLocalPath = cachedArt,
@@ -1186,8 +1238,53 @@ class RecognitionEngine(
         val videoSource: String? = null,
         val artistSourceId: String? = null,
         val artworkSourceId: String? = null,
-        val metadataSourceId: String? = null
+        val metadataSourceId: String? = null,
+        /** Vrai si un catalogue a confirmé le même enregistrement (artiste + titre + durée à 3 s). */
+        val strict: Boolean = false,
+        val isrc: String? = null
     )
+
+    /** Identité établie par un ISRC (tag du fichier) : certitude du catalogue, sans dépendre du nom de fichier. */
+    private data class IsrcIdentity(
+        val isrc: String,
+        val title: String,
+        val artist: String,
+        val album: String?,
+        val year: Int?,
+        val artworkUrl: String?,
+        val sources: List<String>
+    )
+
+    private suspend fun resolveByIsrc(isrc: String, durationMs: Long): IsrcIdentity? {
+        val dz = ProviderGate.call("deezer", ProviderGate.DEEZER) {
+            NetworkModule.deezerApi.getTrackByIsrc(isrc)
+        } ?: return null
+        if (dz.id == 0L) return null
+        val title = dz.titleShort?.takeIf { it.isNotBlank() } ?: dz.title.orEmpty()
+        val artist = dz.artist?.name.orEmpty()
+        if (title.isBlank() || artist.isBlank()) return null
+        val dzMs = (dz.duration ?: 0) * 1000L
+        // Un ISRC mal copié dans le tag d'un autre morceau : la durée dément, on n'y croit pas.
+        if (durationMs > 0L && dzMs > 0L && abs(durationMs - dzMs) > 10_000L) return null
+        val wantedKey = IdentityGate.songKey(artist, title)
+        val mb = ProviderGate.call("musicbrainz", ProviderGate.MUSICBRAINZ) {
+            rateLimitMusicBrainz()
+            NetworkModule.musicBrainzApi.lookupIsrc(isrc)
+        }
+        val mbConfirms = mb?.recordings?.any { rec ->
+            val names = rec.artistCredit.mapNotNull { it.name ?: it.artist?.name }
+            names.any { IdentityGate.songKey(it, rec.title) == wantedKey }
+        } == true
+        return IsrcIdentity(
+            isrc = isrc,
+            title = title,
+            artist = artist,
+            album = dz.album?.title,
+            year = dz.releaseDate?.take(4)?.toIntOrNull(),
+            artworkUrl = dz.album?.coverXl ?: dz.album?.coverBig,
+            sources = if (mbConfirms) listOf("Deezer", "MusicBrainz") else listOf("Deezer")
+        )
+    }
 
     private suspend fun crossEnrichAudioSources(
         title: String,
@@ -1215,6 +1312,8 @@ class RecognitionEngine(
         var artistSrcId: String? = null
         var artworkSrcId: String? = null
         var metaSrcId: String? = null
+        var strictMatch = false
+        var foundIsrc: String? = null
 
         val deezerQueries = buildList {
             if (artist.isNotBlank()) add("$artist $title")
@@ -1236,6 +1335,23 @@ class RecognitionEngine(
                 }.getOrNull()
 
                 if (dzHit != null) {
+                    val candidate = IdentityGate.Candidate(
+                        artists = listOf(dzHit.artist?.name.orEmpty()),
+                        title = dzHit.titleShort ?: dzHit.title.orEmpty(),
+                        durationMs = (dzHit.duration ?: 0) * 1000L,
+                        isrc = dzHit.isrc.orEmpty()
+                    )
+                    if (artist.isNotBlank() && IdentityGate.isSameRecording(artist, title, durationMs, candidate)) {
+                        strictMatch = true
+                        val code = IdentityGate.normalizeIsrc(dzHit.isrc).ifEmpty {
+                            IdentityGate.normalizeIsrc(
+                                ProviderGate.call("deezer", ProviderGate.DEEZER) {
+                                    NetworkModule.deezerApi.getTrack(dzHit.id)
+                                }?.isrc
+                            )
+                        }
+                        if (code.isNotEmpty()) foundIsrc = code
+                    }
                     matched = true
                     metaSrcId = metaSrcId ?: SourceRotationCodec.Sources.DEEZER
                     outTitle = dzHit.titleShort ?: dzHit.title
@@ -1383,7 +1499,9 @@ class RecognitionEngine(
             videoSource = outVideoSource,
             artistSourceId = artistSrcId,
             artworkSourceId = artworkSrcId,
-            metadataSourceId = metaSrcId
+            metadataSourceId = metaSrcId,
+            strict = strictMatch,
+            isrc = foundIsrc
         )
     }
 

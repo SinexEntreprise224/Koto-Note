@@ -52,6 +52,8 @@ data class TrackEntity(
     val confidenceScore: Int = 0,
     val confidenceStatus: ConfidenceStatus = ConfidenceStatus.UNIDENTIFIED,
     val identificationExplanation: String = "",
+    /** ISRC de l'enregistrement (tag du fichier ou catalogue), vide si inconnu. */
+    val isrc: String = "",
     val title: String,
     val artist: String = "",
     val singer: String = "",
@@ -115,6 +117,11 @@ fun TrackEntity.withLockedManualFields(fields: Set<com.example.domain.model.Manu
         .joinToString(",")
     return copy(manualOverrideFields = merged)
 }
+
+/** Artistes en featuring : respecte le verrou manuel (`FEATURED`) au lieu de re-remplir depuis le nom de fichier. */
+fun TrackEntity.featsOrParsed(parsed: String): String =
+    if (com.example.domain.model.ManualLockField.FEATURED in lockedManualFields()) featuredArtists
+    else featuredArtists.ifBlank { parsed }
 
 fun TrackEntity.withLockedManualFields(vararg fields: com.example.domain.model.ManualLockField): TrackEntity =
     withLockedManualFields(fields.toSet())
