@@ -456,8 +456,7 @@ fun GhostPillButton(
             .graphicsLayer { scaleX = pressScale; scaleY = pressScale }
             .height(36.dp)
             .clip(RoundedCornerShape(18.dp))
-            .background(accent.copy(alpha = 0.12f))
-            .border(1.dp, accent.copy(alpha = 0.35f), RoundedCornerShape(18.dp))
+            .liquidGlass(RoundedCornerShape(18.dp), tint = accent, strength = 0.9f)
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
             .padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -467,3 +466,32 @@ fun GhostPillButton(
         Text(label, color = accent, fontSize = 13.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, maxLines = 1, softWrap = false)
     }
 }
+
+
+/**
+ * Effet « liquid glass » économique : aucun flou temps réel (coûteux sur les listes), seulement un dégradé
+ * translucide vertical et un liseré lumineux en haut qui s'estompe vers le bas, comme un reflet spéculaire.
+ * Un seul passage de dessin, sans couche hors-écran.
+ */
+fun Modifier.liquidGlass(
+    shape: androidx.compose.ui.graphics.Shape,
+    tint: androidx.compose.ui.graphics.Color = androidx.compose.ui.graphics.Color.White,
+    strength: Float = 1f
+): Modifier = this
+    .clip(shape)
+    .background(
+        androidx.compose.ui.graphics.Brush.verticalGradient(
+            listOf(tint.copy(alpha = 0.18f * strength), tint.copy(alpha = 0.05f * strength))
+        )
+    )
+    .border(
+        1.dp,
+        androidx.compose.ui.graphics.Brush.verticalGradient(
+            listOf(
+                androidx.compose.ui.graphics.Color.White.copy(alpha = 0.50f * strength),
+                androidx.compose.ui.graphics.Color.White.copy(alpha = 0.05f),
+                androidx.compose.ui.graphics.Color.White.copy(alpha = 0.20f * strength)
+            )
+        ),
+        shape
+    )

@@ -1182,7 +1182,12 @@ fun MiniPlayerBar(
         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
         shape = RoundedCornerShape(18.dp),
         shadowElevation = 10.dp,
-        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        border = androidx.compose.foundation.BorderStroke(
+            1.dp,
+            androidx.compose.ui.graphics.Brush.verticalGradient(
+                listOf(Color.White.copy(alpha = 0.32f), Color.White.copy(alpha = 0.04f), Color.White.copy(alpha = 0.14f))
+            )
+        ),
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 10.dp, vertical = 6.dp)

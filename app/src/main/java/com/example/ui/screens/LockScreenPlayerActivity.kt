@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import com.example.ui.components.liquidGlass
+import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.CircleShape
@@ -260,11 +262,10 @@ fun LockScreenPlayerContent(
         ) {
             // Top "KotoNote" pill matching Samsung Music screenshot
             Surface(
-                color = Color.White.copy(alpha = 0.10f),
+                color = Color.Transparent,
                 shape = RoundedCornerShape(999.dp),
-                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
                 modifier = Modifier
-                    .clip(RoundedCornerShape(999.dp))
+                    .liquidGlass(RoundedCornerShape(999.dp))
                     .clickable(onClick = onOpenApp)
                     .testTag("lockscreen_app_pill")
             ) {
@@ -371,15 +372,37 @@ fun LockScreenPlayerContent(
                 val rawDurMs = progressSnapshot.durationMs.takeIf { it > 0L } ?: playbackState.durationMs
                 val maxDurMs = rawDurMs.coerceAtLeast(1L)
                 Column(modifier = Modifier.fillMaxWidth()) {
+                    val sliderColors = SliderDefaults.colors(
+                        thumbColor = Color.White,
+                        activeTrackColor = MaterialTheme.colorScheme.primary,
+                        inactiveTrackColor = Color.White.copy(alpha = 0.18f)
+                    )
+                    val sliderInteraction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
                     Slider(
                         value = posMs.coerceIn(0L, maxDurMs).toFloat(),
                         onValueChange = { onSeekTo(it.toLong()) },
                         valueRange = 0f..maxDurMs.toFloat(),
-                        colors = SliderDefaults.colors(
-                            thumbColor = Color.White,
-                            activeTrackColor = MaterialTheme.colorScheme.primary,
-                            inactiveTrackColor = Color.White.copy(alpha = 0.24f)
-                        ),
+                        interactionSource = sliderInteraction,
+                        colors = sliderColors,
+                        // Piste fine et arrondie, pastille ronde discrète : plus d'indicateur de fin ni de grosse barre verticale.
+                        track = { state ->
+                            SliderDefaults.Track(
+                                sliderState = state,
+                                colors = sliderColors,
+                                modifier = Modifier.height(5.dp),
+                                thumbTrackGapSize = 0.dp,
+                                trackInsideCornerSize = 2.5.dp,
+                                drawStopIndicator = null
+                            )
+                        },
+                        thumb = {
+                            Box(
+                                Modifier
+                                    .size(14.dp)
+                                    .shadow(4.dp, CircleShape)
+                                    .background(Color.White, CircleShape)
+                            )
+                        },
                         modifier = Modifier.testTag("lockscreen_seek_slider")
                     )
                     Row(
@@ -682,8 +705,7 @@ private fun LockTransportButton(
             .size(diameter)
             .graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(CircleShape)
-            .background(if (filled) accent else Color.White.copy(alpha = 0.10f))
-            .border(1.dp, if (filled) Color.Transparent else Color.White.copy(alpha = 0.18f), CircleShape)
+            .then(if (filled) Modifier.background(accent) else Modifier.liquidGlass(CircleShape))
             .clickable(interactionSource = interaction, indication = null, onClick = onClick)
     ) {
         Icon(
