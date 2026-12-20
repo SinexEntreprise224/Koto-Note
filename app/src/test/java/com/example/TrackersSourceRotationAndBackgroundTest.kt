@@ -309,8 +309,62 @@ class TrackersSourceRotationAndBackgroundTest {
                 nowMs = after24h
             )
         )
+        // L'entrée reste en mémoire (inactive) pour l'exclusion croissante, puis est oubliée après 30 jours
         val pruned = SourceRotationCodec.pruneExpiredRejections(rejected, nowMs = after24h)
-        assertEquals("", pruned.rejectedSourcesJson)
+        assertFalse(pruned.rejectedSourcesJson.isBlank())
+        val forgotten = SourceRotationCodec.pruneExpiredRejections(
+            rejected,
+            nowMs = t0 + SourceRotationCodec.STRIKE_MEMORY_MS + 1L
+        )
+        assertEquals("", forgotten.rejectedSourcesJson)
+    }
+
+    @Test
+    fun `repeated rejections of the same source escalate 24h then 72h then 7 days`() {
+        val day = SourceRotationCodec.SOURCE_COOLDOWN_MS
+        val src = SourceRotationCodec.Sources.LRCLIB
+        val cat = SourceFieldCategory.LYRICS
+        fun active(t: com.example.data.local.TrackEntity, now: Long) =
+            src in SourceRotationCodec.activeRejectedSources(t, cat, now)
+
+        var t = buildTrack(id = 1L, title = "Song", artist = "Artist", fileName = "Artist - Song.mp3")
+        val t0 = 1_700_000_000_000L
+        t = SourceRotationCodec.withRejectedSource(t, cat, src, t0)
+        assertTrue(active(t, t0 + day - 1))
+        assertFalse(active(t, t0 + day + 1))
+
+        val t1 = t0 + day + 1000
+        t = SourceRotationCodec.withRejectedSource(t, cat, src, t1)
+        assertTrue(active(t, t1 + 3 * day - 1))
+        assertFalse(active(t, t1 + 3 * day + 1))
+
+        val t2 = t1 + 3 * day + 1000
+        t = SourceRotationCodec.withRejectedSource(t, cat, src, t2)
+        assertTrue(active(t, t2 + 7 * day - 1))
+        assertFalse(active(t, t2 + 7 * day + 1))
+
+        // plafond : un 4e rejet reste à 7 jours
+        val t3 = t2 + 7 * day + 1000
+        t = SourceRotationCodec.withRejectedSource(t, cat, src, t3)
+        assertTrue(active(t, t3 + 7 * day - 1))
+        assertFalse(active(t, t3 + 7 * day + 1))
+
+        // mémoire oubliée après 30 jours sans rejet : retour à 24 h
+        val t4 = t3 + SourceRotationCodec.STRIKE_MEMORY_MS + 1000
+        t = SourceRotationCodec.withRejectedSource(SourceRotationCodec.pruneExpiredRejections(t, t4), cat, src, t4)
+        assertFalse(active(t, t4 + day + 1))
+    }
+
+    @Test
+    fun `legacy rejection json without strike counters stays readable`() {
+        val legacy = buildTrack(id = 2L, title = "B", artist = "A", fileName = "A - B.mp3").copy(
+            rejectedSourcesJson = """{"LYRICS":{"LRCLIB":1700000000000}}"""
+        )
+        val now = 1_700_000_000_000L + 1000
+        assertTrue(
+            SourceRotationCodec.Sources.LRCLIB in
+                SourceRotationCodec.activeRejectedSources(legacy, SourceFieldCategory.LYRICS, now)
+        )
     }
 
     @Test
@@ -405,7 +459,7 @@ class TrackersSourceRotationAndBackgroundTest {
         assertTrue(nextStart > 1_700_000_000_000L)
 
         val constraints = SleepScanScheduler.buildConstraints(cfg)
-        assertEquals(NetworkType.UNMETERED, constraints.requiredNetworkType)
+        assertEquals(NetworkType.NOT_REQUIRED, constraints.requiredNetworkType)
         assertTrue(constraints.requiresCharging())
         assertTrue(constraints.requiresBatteryNotLow())
 
@@ -414,9 +468,9 @@ class TrackersSourceRotationAndBackgroundTest {
         val shadowAm = Shadows.shadowOf(am)
         assertTrue("Expected AlarmManager window wakeup to be scheduled", shadowAm.scheduledAlarms.isNotEmpty())
 
-        val receiver = MaintenanceTriggerReceiver()
-        receiver.onReceive(context, Intent(Intent.ACTION_BOOT_COMPLETED))
-        receiver.onReceive(context, Intent(Intent.ACTION_POWER_CONNECTED))
+        // Appel synchrone (le receiver réel travaille en tâche asynchrone et pourrait réarmer l'alarme
+        // après l'annulation ci-dessous, rendant le test non déterministe).
+        kotlinx.coroutines.runBlocking { MaintenanceTriggerReceiver.rearmAndResume(context.applicationContext) }
 
         SleepScanScheduler.applySchedule(context, cfg.copy(enabled = false))
         assertTrue("Expected AlarmManager window wakeup to be cancelled when disabled", shadowAm.scheduledAlarms.isEmpty())

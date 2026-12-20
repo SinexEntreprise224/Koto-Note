@@ -92,6 +92,28 @@ object V3TrackParsingEngine {
 
     private val trackLeadNumRegex = Regex("""^\s*(?:\d{1,3}\s*[-._)]\s*)""")
 
+    /** Repères d'œuvre/thème dans un segment : « Opening 2 », « Season 6 », « Soundtrack from the Netflix Film »… */
+    private val workCueInNameRegex = Regex(
+        """(?i)\b(?:opening|ending)\b|\b(?:op|ed)\s*\d{1,2}\b|\b(?:season|saison)\s*\d+|\bs\d{1,2}\b|\b\d(?:st|nd|rd|th)\s+season\b|\bsoundtrack\b|\bnetflix\b|\binsert\s*song\b|ノンクレジット"""
+    )
+
+    /** Retire d'un segment le repère de thème (« Opening 20 », « Season 2 », « FULL »…) pour ne garder que le titre. */
+    private val themeCueStripRegex = Regex(
+        """(?i)\b(?:(?:official|creditless|tv\s*size|full|alternate)\s+)*(?:opening|ending|op|ed)\b\s*(?:#|no\.?)?\s*\d{0,2}\b|\b(?:season|saison)\s*\d+\b|\bs\d{1,2}\b|\b(?:insert\s*song|ost|soundtrack)\b|\bversion\s*\d+\b|\bver\.?\s*\d+\b|\bfull(?:\s+(?:version|video|song))?\b|\bcreditless\b"""
+    )
+
+    /** Segments purement techniques (« HD », « 4K », « Lyrics », « Sub español »…) : jamais un titre ni un artiste. */
+    private val noiseTagSegmentRegex = Regex(
+        """(?i)^(?:(?:hd|uhd|4k|8k|\d{3,4}p|\d{2}\s*fps|cc|m\s?/?\s?v|mv|pv|lyrics?|audio|video|full|creditless|tv[\s-]*size|official(?:\s+\w+){0,3}|clip\s+officiel|sub(?:\s+\S+)?|english\s+sub|eng\s+sub|vostfr|color\s+coded(?:\s+lyrics)?|new\s+song(?:\s+\d{4})?)(?:[\s,&+-]+|$))+$"""
+    )
+
+    /** Suffixes techniques collés au titre (« Titre HD », « Titre Official Alternate », « Titre M V »). */
+    private val trailingTitleNoiseRegex = Regex(
+        """(?i)(?:[\s,-]+(?:hd|uhd|4k|8k|\d{3,4}p|\d{2}\s*fps|cc|m\s?v|mv|pv|lyrics?|audio|visuali[sz]er|official|alternate|performance\s+video|exclusive|clip\s+officiel|color\s+coded|new\s+song\s+\d{4}|sub\s+\S+|english\s+sub|vostfr|with\s+lyrics|\[?full\]?))+\s*$"""
+    )
+    private val leadingTitleNoiseRegex = Regex("""(?i)^(?:(?:full|hd|4k|lyrics?|official)\s+)+""")
+    private val themeByArtistRegex = Regex("""(?i)^(.+?)\s+(?:by|par)\s+(.+)$""")
+
     fun analyzeTrack(
         track: TrackEntity,
         extracted: ExtractedAudioMetadata? = null
@@ -125,7 +147,7 @@ object V3TrackParsingEngine {
         metaSourceLabel: String? = null
     ): StructuredTrackAnalysis {
         val baseFileName = fileName.substringBeforeLast('.').ifBlank { fileName }
-        val normalizedFile = V3NormalizationEngine.normalizeForAnalysis(baseFileName)
+        val normalizedFile = V3NormalizationEngine.normalizeForAnalysis(FilenameCanonicalizer.canonicalize(baseFileName))
         val folderLeaf = folderPath.trimEnd('/', '\\').substringAfterLast('/').substringAfterLast('\\')
         val cleanFolderLeaf = folderLeaf.takeIf {
             it.isNotBlank() && it.lowercase(Locale.ROOT) !in genericFolders
@@ -182,7 +204,12 @@ object V3TrackParsingEngine {
         }
 
         // 4. Parse structured parts from filename (e.g., [Artist] Title, Artist - Title, Artist__Title, Work - OP 20 - Title - Artist)
-        val parsedFilenameParts = parseFilenameSegments(fileVersion.cleaned, knownWorkHit?.canonicalTitle)
+        val hasThemeCue = opCue != null || edCue != null || insertCue != null || hasOstCue
+        val parsedFilenameParts = parseFilenameSegments(
+            cleanedFile = fileVersion.cleaned,
+            knownWork = knownWorkHit?.canonicalTitle,
+            themeCue = hasThemeCue
+        )
 
         // 5. Determine Work Title (without inventing from generic folder names!)
         var resolvedWorkTitle: String? = knownWorkHit?.canonicalTitle
@@ -231,10 +258,21 @@ object V3TrackParsingEngine {
             .filter { it.isNotBlank() && !it.equals(primaryArtist, ignoreCase = true) }
             .distinct()
 
-        // Never treat a known Anime/Film title as Artist
-        val sanitizedPrimaryArtist = primaryArtist?.takeUnless { a ->
-            resolvedWorkTitle != null && V3NormalizationEngine.foldForComparison(a) ==
-                V3NormalizationEngine.foldForComparison(resolvedWorkTitle)
+        // Never treat a known Anime/Film title (or « Work Season 2 », « Work Opening 3 ») as Artist
+        var sanitizedPrimaryArtist = primaryArtist
+            ?.let { cleanArtistName(it) }
+            ?.takeUnless { a -> artistLooksLikeWork(a, resolvedWorkTitle, hasThemeCue) }
+        var finalTitle = cleanTitle
+        // « Titre by Artiste » dans un nom d'opening/ending
+        if (sanitizedPrimaryArtist == null && hasThemeCue && metaArtist.isNullOrBlank()) {
+            themeByArtistRegex.find(finalTitle)?.let { m ->
+                val t = m.groupValues[1].trim()
+                val a = cleanArtistName(splitArtistsAndCollaborations(m.groupValues[2]).first.orEmpty())
+                if (t.length >= 2 && a.length >= 2 && !artistLooksLikeWork(a, resolvedWorkTitle, hasThemeCue)) {
+                    finalTitle = t
+                    sanitizedPrimaryArtist = a
+                }
+            }
         }
 
         // 8. Provenance & Confidence calculation
@@ -262,7 +300,7 @@ object V3TrackParsingEngine {
         return StructuredTrackAnalysis(
             originalFilename = fileName,
             normalizedFilename = normalizedFile,
-            title = cleanTitle,
+            title = finalTitle,
             artist = sanitizedPrimaryArtist?.takeIf { it.isNotBlank() },
             featuredArtists = allFeatured,
             workTitle = resolvedWorkTitle,
@@ -281,6 +319,13 @@ object V3TrackParsingEngine {
         )
     }
 
+    /** « Ed Sheeran », « Op. » : un « ed »/« op » nu, sans numéro et pas en MAJUSCULES, n'est pas un repère de thème. */
+    private fun isBareLowercaseCue(match: MatchResult, hasNumber: Boolean): Boolean {
+        if (hasNumber) return false
+        val token = match.value.trim(' ', '-', '_', '(', '[', '【', ')', ']', '】', '.', ':')
+        return token.lowercase(Locale.ROOT) in setOf("ed", "op") && token != token.uppercase(Locale.ROOT)
+    }
+
     private fun parseOpeningCue(text: String): ThemeCue? {
         if (text.isBlank()) return null
         for ((index, regex) in opPatterns.withIndex()) {
@@ -290,6 +335,7 @@ object V3TrackParsingEngine {
                 0 -> match.groupValues.getOrNull(2)?.toIntOrNull()
                 else -> match.groupValues.getOrNull(1)?.toIntOrNull()
             }
+            if (isBareLowercaseCue(match, number != null || season != null)) continue
             return ThemeCue(
                 musicType = MusicTypeV3.OP,
                 number = number,
@@ -309,6 +355,7 @@ object V3TrackParsingEngine {
                 0 -> match.groupValues.getOrNull(2)?.toIntOrNull()
                 else -> match.groupValues.getOrNull(1)?.toIntOrNull()
             }
+            if (isBareLowercaseCue(match, number != null || season != null)) continue
             return ThemeCue(
                 musicType = MusicTypeV3.ED,
                 number = number,
@@ -388,7 +435,88 @@ object V3TrackParsingEngine {
         val songTitle: String?
     )
 
-    private fun parseFilenameSegments(cleanedFile: String, knownWork: String?): ParsedFilenameSegments {
+    /** Un « artiste » n'en est pas un si c'est le nom d'une œuvre ou un libellé de thème (« Fairy Tail OP 23 »). */
+    internal fun artistLooksLikeWork(artist: String, workTitle: String?, themeContext: Boolean = true): Boolean {
+        val fa = V3NormalizationEngine.foldForComparison(artist)
+        if (fa.isBlank()) return true
+        if (workTitle != null) {
+            val names = V3NormalizationEngine.allKnownAliasesFor(workTitle)
+                .map { V3NormalizationEngine.foldForComparison(it) }.filter { it.length >= 3 }
+            // « HUNTR/X, EJAE, KPop Demon Hunters Cast » : liste de crédits, pas une œuvre
+            val isCreditList = artist.any { it in ",、&／/" } || Regex("""(?i)\s(?:x|and|et)\s""").containsMatchIn(artist)
+            if (!isCreditList && names.any { fa == it || fa.startsWith("$it ") || fa.contains(" $it ") || fa.endsWith(" $it") }) return true
+        }
+        if (themeContext && workCueInNameRegex.containsMatchIn(artist)) return true
+        return false
+    }
+
+    /** Nettoie un nom d'artiste issu d'un nom de fichier : guillemets résiduels, « [@bot] », espaces. */
+    internal fun cleanArtistName(raw: String): String {
+        var a = raw.trim()
+        a = a.replace(Regex("""^\[@[^\]]*]\s*"""), "")
+        a = a.replace(Regex("""^[\s"“”'‘’「」『』]+|[\s"“”'‘’「」『』]+$"""), "")
+        a = a.replace(Regex("""\s+"""), " ").trim()
+        // « Artiste - Titre » collé dans le champ artiste : on ne garde que la partie artiste
+        if (" - " in a) a = a.substringBefore(" - ").trim()
+        // « ロクデナシ"雨景色" Rokudenashi », « LiSA"ReawakeR », « Mother's Rosario [ » : on coupe au premier guillemet/crochet
+        val cut = a.indexOfFirst { it in "\"“”「『[(（【" }
+        if (cut >= 2) a = a.substring(0, cut).trim()
+        // « Wodav Lyrics », « with Lyrics » : mots de chaîne YouTube, jamais un artiste
+        if (artistNoiseOnlyRegex.matches(a)) return ""
+        a = artistNoiseTailRegex.replace(a, "").trim()
+        if (artistNoiseOnlyRegex.matches(a) || a.equals("with", true)) return ""
+        return a
+    }
+
+    private val artistNoiseTailRegex = Regex("""(?i)\s+(?:lyrics?|official|vevo|topic|music|videos?|records?)$""")
+    private val artistNoiseOnlyRegex = Regex("""(?i)^(?:with\s+|w\s+)?(?:lyrics?|official|vevo|topic|audio|video|hd|hq|music)$""")
+
+    /** Identité manifestement cassée (guillemets/crochets, mot parasite, spam numérique…) : candidate à une ré-analyse du nom de fichier. */
+    internal fun looksCorruptedIdentity(artist: String, title: String): Boolean {
+        val a = artist.trim()
+        val t = title.trim()
+        if (a.isNotEmpty()) {
+            if (a.any { it in "\"“”「」『』[]" }) return true
+            if (a.count { it == '(' } != a.count { it == ')' }) return true
+            if (artistNoiseOnlyRegex.matches(a) || artistNoiseTailRegex.containsMatchIn(a)) return true
+            if (Regex("""^\d{3,5}\s+\S""").containsMatchIn(a)) return true
+            if (a.length > 70) return true
+        }
+        if (t.isNotEmpty()) {
+            if (t.count { it == '(' } != t.count { it == ')' } || t.count { it == '[' } != t.count { it == ']' }) return true
+            if (Regex("""(?i)\b(?:from the netflix film|sony animation|official|lyrics?|music video|ening|itless)\b|^(?:feat\.?|by)\s""").containsMatchIn(t)) return true
+            if (t.any { it in "“”「」『』" }) return true
+            if (Regex("""(?i)[ _]?\(?\d{3,4}p\)?$|\bhd\b$""").containsMatchIn(t)) return true
+        }
+        return false
+    }
+
+    /** Titre qui n'est qu'un résidu technique : « Lyrics », « HD », « (256k) », « Official Video »… */
+    internal fun isNoiseOnlyTitle(raw: String): Boolean {
+        val t = raw.trim()
+        return t.isEmpty() || noiseTagSegmentRegex.matches(t) ||
+            Regex("""(?i)^[(\[]?\s*\d{1,4}\s*k(?:bps)?\s*[)\]]?$""").matches(t)
+    }
+
+    internal fun cleanTrailingTitleNoise(raw: String): String {
+        var t = raw
+        repeat(3) {
+            val before = t
+            t = trailingTitleNoiseRegex.replace(t, "").trim()
+            t = leadingTitleNoiseRegex.replace(t, "").trim()
+            if (t == before) return@repeat
+        }
+        // « Mood (Remix » : parenthèse ouverte jamais refermée
+        if (t.count { it == '(' } > t.count { it == ')' }) t = "$t)"
+        if (t.count { it == '[' } > t.count { it == ']' }) t = "$t]"
+        return t.ifBlank { raw.trim() }
+    }
+
+    private fun parseFilenameSegments(
+        cleanedFile: String,
+        knownWork: String?,
+        themeCue: Boolean = false
+    ): ParsedFilenameSegments {
         val noLeadNum = cleanedFile.replace(trackLeadNumRegex, "").trim()
 
         // 1. "[Artist] Title" pattern
@@ -429,9 +557,22 @@ object V3TrackParsingEngine {
             val isKnownWork = V3NormalizationEngine.resolveWorkAlias(seg) != null &&
                 V3NormalizationEngine.foldForComparison(seg) ==
                 V3NormalizationEngine.foldForComparison(knownWork ?: seg)
-            if (!isPureCue && !isKnownWork) {
-                meaningful += seg
+            if (isPureCue || isKnownWork || noiseTagSegmentRegex.matches(seg)) return@forEach
+            if (themeCue && (knownWork != null || workCueInNameRegex.containsMatchIn(seg))) {
+                // « Naruto Shippuden Opening 20 Kara no Kokoro » : on retire l'œuvre et le repère, le reste est le titre
+                var rest = seg
+                if (knownWork != null) {
+                    V3NormalizationEngine.allKnownAliasesFor(knownWork)
+                        .sortedByDescending { it.length }
+                        .forEach { alias -> rest = rest.replace(Regex(Regex.escape(alias), RegexOption.IGNORE_CASE), " ") }
+                }
+                rest = themeCueStripRegex.replace(rest, " ").replace(Regex("""\s+"""), " ").trim(' ', '-', ':', '|')
+                if (rest != seg) {
+                    if (rest.length >= 2 && !noiseTagSegmentRegex.matches(rest)) meaningful += rest
+                    return@forEach
+                }
             }
+            meaningful += seg
         }
 
         val artist: String?
@@ -502,25 +643,27 @@ object V3TrackParsingEngine {
         if (workTitle != null && out.contains(workTitle, ignoreCase = true) && out.length > workTitle.length + 3) {
             out = out.replace(Regex(Regex.escape(workTitle), RegexOption.IGNORE_CASE), " ")
         }
-        if (opCue != null && out.contains(opCue.rawMatched.trim(), ignoreCase = true) && out.length > opCue.rawMatched.length + 2) {
-            out = out.replace(opCue.rawMatched.trim(), " ", ignoreCase = true)
-        }
-        if (edCue != null && out.contains(edCue.rawMatched.trim(), ignoreCase = true) && out.length > edCue.rawMatched.length + 2) {
-            out = out.replace(edCue.rawMatched.trim(), " ", ignoreCase = true)
-        }
+        // Mot entier uniquement : « OP » ne doit pas manger « Opening », ni « ED » « Creditless »
+        if (opCue != null && out.length > opCue.rawMatched.length + 2) out = replaceWholeWord(out, opCue.rawMatched.trim())
+        if (edCue != null && out.length > edCue.rawMatched.length + 2) out = replaceWholeWord(out, edCue.rawMatched.trim())
         return out.replace(Regex("""^[\s\-_:–—]+|[\s\-_:–—]+$"""), "").trim()
             .ifBlank { candidate.trim() }
     }
 
+    private fun replaceWholeWord(text: String, needle: String): String {
+        if (needle.isBlank()) return text
+        return text.replace(Regex("""(?<![\p{L}\p{N}])${Regex.escape(needle)}(?![\p{L}\p{N}])""", RegexOption.IGNORE_CASE), " ")
+    }
+
     private fun cleanTitleNoise(raw: String): String {
-        return raw
+        return cleanTrailingTitleNoise(raw
             .replace(Regex("""(?i)\b(?:official\s+(?:audio|video|opening|ending)|creditless|full\s+opening|full\s+ending)\b"""), " ")
             .replace(ostCueRegex, " ")
             .replace(insertCueRegex, " ")
             .replace(Regex("""\(\s*\)|\[\s*\]"""), " ")
             .replace(Regex("""^[\s\-_:–—]+|[\s\-_:–—]+$"""), "")
             .replace(Regex("""\s+"""), " ")
-            .trim()
+            .trim())
     }
 
     private fun extractInlineFeaturedArtists(title: String): Pair<String, List<String>> {

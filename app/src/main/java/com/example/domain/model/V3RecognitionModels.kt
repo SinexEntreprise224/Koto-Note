@@ -36,7 +36,8 @@ enum class ManualLockField {
     WORK,
     CATEGORY,
     THEME_NUMBER,
-    VERSION
+    VERSION,
+    FEATURED
 }
 
 data class StructuredTrackAnalysis(

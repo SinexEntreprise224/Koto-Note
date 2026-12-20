@@ -315,7 +315,7 @@ class LocalLibraryScanner(
         excludedHashes: Set<String>
     ): List<TrackEntity> {
         val discovered = mutableListOf<TrackEntity>()
-        val audioExts = setOf("mp3", "flac", "m4a", "aac", "ogg", "opus", "wav", "alac")
+        val audioExts = SUPPORTED_AUDIO_EXTENSIONS
         val stack = ArrayDeque<DocumentFile>()
         stack.add(root)
         while (stack.isNotEmpty()) {
@@ -385,21 +385,6 @@ class LocalLibraryScanner(
         }.getOrDefault("")
     }
 
-    fun computeFullSha256(uri: Uri): String {
-        return runCatching {
-            val digest = MessageDigest.getInstance("SHA-256")
-            context.contentResolver.openInputStream(uri)?.use { stream ->
-                val buf = ByteArray(16 * 1024)
-                var read = stream.read(buf)
-                while (read != -1) {
-                    digest.update(buf, 0, read)
-                    read = stream.read(buf)
-                }
-            }
-            digest.digest().joinToString("") { "%02x".format(it) }
-        }.getOrDefault("")
-    }
-
     private fun computePartialHashFromStream(stream: InputStream, sizeBytes: Long): String {
         val digest = MessageDigest.getInstance("SHA-256")
         digest.update(sizeBytes.toString().toByteArray())
@@ -424,6 +409,12 @@ class LocalLibraryScanner(
         val ext = fileName.substringAfterLast('.', "").uppercase()
         if (ext.isNotBlank() && ext.length <= 5) return ext
         return when {
+            mimeType.contains("matroska", true) -> "MKA"
+            mimeType.contains("amr", true) -> "AMR"
+            mimeType.contains("aiff", true) -> "AIFF"
+            mimeType.contains("ac3", true) -> "AC3"
+            mimeType.contains("aac", true) -> "AAC"
+            mimeType.contains("3gpp", true) -> "3GP"
             mimeType.contains("flac", true) -> "FLAC"
             mimeType.contains("mp4", true) || mimeType.contains("m4a", true) -> "M4A"
             mimeType.contains("ogg", true) -> "OGG"
@@ -444,3 +435,13 @@ class LocalLibraryScanner(
         }
     }
 }
+
+/**
+ * Extensions audio lues par le lecteur (ExoPlayer / MediaCodec) et donc acceptées au scan d'un dossier.
+ * Les formats propriétaires chiffrés (.kgm/.kgg/.ncm/.qmc) ne sont volontairement pas listés :
+ * ils ne sont pas lisibles sans conversion préalable.
+ */
+val SUPPORTED_AUDIO_EXTENSIONS: Set<String> = setOf(
+    "mp3", "flac", "m4a", "m4b", "aac", "ogg", "oga", "opus", "wav", "alac",
+    "mka", "amr", "awb", "3ga", "mp2", "aif", "aiff", "aifc", "ac3", "eac3", "wave", "weba"
+)

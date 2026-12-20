@@ -230,6 +230,7 @@ object LocalConflictTrackers {
 
         for (track in tracks) {
             if (track.confidenceStatus == ConfidenceStatus.CONFIRMED_USER) continue
+            if (FilenameCanonicalizer.isMarkedNonMusic(track.researchAttempts)) continue
             val locks = track.lockedManualFields()
             val structured = V3TrackParsingEngine.analyzeTrack(track)
             val filenameStructured = V3TrackParsingEngine.analyzeTrack(
@@ -279,6 +280,121 @@ object LocalConflictTrackers {
                 }
             }
 
+            // 1b. « Alan Walker - Alone » enregistré comme artiste : le titre a fui dans le champ artiste
+            if (ManualLockField.ARTIST !in locks && " - " in current.artist) {
+                val leaked = current.artist
+                val left = V3TrackParsingEngine.cleanArtistName(leaked)
+                val resolved = when {
+                    fileArtist.isNotBlank() && !isPlaceholderArtist(fileArtist) &&
+                        (artistMatchesFn(left, fileArtist) || artistMatchesFn(fileArtist, left)) -> fileArtist
+                    left.isNotBlank() && !isPlaceholderArtist(left) -> left
+                    else -> fileArtist
+                }
+                if (resolved != leaked) {
+                    // Si le titre était un résidu (« Lyrics », « HD »), la partie droite du champ artiste est le vrai titre
+                    if (ManualLockField.TITLE !in locks && V3TrackParsingEngine.isNoiseOnlyTitle(current.title)) {
+                        val right = leaked.substringAfter(" - ", "").trim()
+                        val recovered = fileTitle.takeIf { it.isNotBlank() } ?: right
+                        if (recovered.isNotBlank()) current = current.copy(title = recovered)
+                    }
+                    current = current.copy(artist = resolved)
+                    fixes += "SPLIT_ARTIST_TITLE_LEAK"
+                }
+            }
+
+            // 1c. Une œuvre (« My Hero Academia Season 6 », « Fairy Tail OP 23 ») prise pour un artiste
+            if (ManualLockField.ARTIST !in locks && current.artist.isNotBlank()) {
+                val workName = current.animeTitle ?: current.ostWorkTitle ?: structured.workTitle ?: filenameStructured.workTitle
+                if (V3TrackParsingEngine.artistLooksLikeWork(current.artist, workName, themeContext = true)) {
+                    val replacement = fileArtist.takeIf { it.isNotBlank() && !isPlaceholderArtist(it) &&
+                        !V3TrackParsingEngine.artistLooksLikeWork(it, workName, themeContext = true) }.orEmpty()
+                    if (replacement != current.artist) {
+                        current = current.copy(artist = replacement)
+                        fixes += "CLEARED_WORK_AS_ARTIST"
+                    }
+                }
+            }
+
+            // 1d. Titre réduit à un résidu technique (« Lyrics », « HD », « (256k) ») : reprendre le titre propre du fichier
+            if (ManualLockField.TITLE !in locks && V3TrackParsingEngine.isNoiseOnlyTitle(current.title) &&
+                fileTitle.isNotBlank() && !V3TrackParsingEngine.isNoiseOnlyTitle(fileTitle)
+            ) {
+                current = current.copy(title = fileTitle)
+                fixes += "REPAIRED_NOISE_TITLE"
+            }
+
+            // 1e. Identité manifestement cassée (guillemets/crochets, mot de chaîne YouTube, « from the Netflix Film… ») :
+            //     on reprend ce que le nom de fichier donne proprement, champ par champ, sans toucher aux champs verrouillés
+            run {
+                val fileTitleOk = fileTitle.isNotBlank() && !V3TrackParsingEngine.looksCorruptedIdentity("", fileTitle)
+                val fileArtistOk = fileArtist.isNotBlank() && !isPlaceholderArtist(fileArtist) &&
+                    !V3TrackParsingEngine.looksCorruptedIdentity(fileArtist, "")
+                var changed = false
+                if (ManualLockField.TITLE !in locks && V3TrackParsingEngine.looksCorruptedIdentity("", current.title) && fileTitleOk) {
+                    val oldArtistWasTitle = NameSimilarity.normalize(current.artist) == NameSimilarity.normalize(fileTitle)
+                    current = current.copy(title = fileTitle)
+                    changed = true
+                    if (oldArtistWasTitle && ManualLockField.ARTIST !in locks) {
+                        current = current.copy(artist = if (fileArtistOk) fileArtist else "")
+                    }
+                }
+                if (ManualLockField.ARTIST !in locks && V3TrackParsingEngine.looksCorruptedIdentity(current.artist, "")) {
+                    val cleaned = V3TrackParsingEngine.cleanArtistName(current.artist)
+                    val newArtist = when {
+                        fileArtistOk && (cleaned.isBlank() || artistMatchesFn(fileArtist, cleaned) || artistMatchesFn(cleaned, fileArtist) ||
+                            V3TrackParsingEngine.looksCorruptedIdentity(cleaned, "")) -> fileArtist
+                        cleaned.isNotBlank() && !isPlaceholderArtist(cleaned) &&
+                            !V3TrackParsingEngine.looksCorruptedIdentity(cleaned, "") -> cleaned
+                        else -> ""
+                    }
+                    if (newArtist != current.artist) {
+                        current = current.copy(artist = newArtist)
+                        changed = true
+                    }
+                }
+                if (changed) fixes += "REPARSED_CORRUPTED_IDENTITY"
+            }
+
+            // 1g. Titre encore brut (nom de fichier entier, « Série - Opening 8 No.1 », « Titre (256k) ») alors que le nom de fichier
+            //     donne un titre propre CONTENU dans l'actuel : aucune information perdue, on garde le titre propre.
+            run {
+                if (ManualLockField.TITLE in locks || fileTitle.isBlank() ||
+                    V3TrackParsingEngine.looksCorruptedIdentity("", fileTitle)) return@run
+                val normCurrent = looseFold(current.title)
+                val normFile = looseFold(fileTitle)
+                if (normFile.length < 2 || normCurrent == normFile || !normCurrent.contains(normFile)) return@run
+                val base = track.fileName.substringBeforeLast('.')
+                val rawLike = normCurrent == looseFold(base) ||
+                    normCurrent == looseFold(base.substringBeforeLast('.')) ||
+                    themeCueInTitleRegex.containsMatchIn(current.title) ||
+                    Regex("""(?i)\(\d{2,4}k\)|\(\d{3,4}p\)|creditless|lyrics?\b""").containsMatchIn(current.title)
+                if (!rawLike) return@run
+                val titleHadWork = filenameStructured.workTitle?.takeIf {
+                    it.length >= 3 && looseFold(current.title).contains(looseFold(it))
+                }
+                // « Opening 4 » seul perdrait le nom de la série : on ne simplifie que si l'œuvre est conservée ailleurs
+                if (pureThemeCueTitleRegex.matches(fileTitle.trim()) && titleHadWork == null && current.animeTitle.isNullOrBlank()) return@run
+                current = current.copy(title = fileTitle)
+                if (current.artist.isBlank() && ManualLockField.ARTIST !in locks && fileArtist.isNotBlank() &&
+                    !isPlaceholderArtist(fileArtist) && !V3TrackParsingEngine.looksCorruptedIdentity(fileArtist, "")) {
+                    current = current.copy(artist = fileArtist)
+                }
+                if (current.animeTitle.isNullOrBlank() && titleHadWork != null && ManualLockField.WORK !in locks) {
+                    current = current.copy(animeTitle = titleHadWork)
+                }
+                fixes += "CLEANED_RAW_TITLE"
+            }
+
+            // 1f. « Zaho, Phil Greiss, Zehira Darabid, Phil Greiss » : participants en double
+            if (ManualLockField.ARTIST !in locks && ", " in current.artist) {
+                val parts = current.artist.split(", ").map { it.trim() }.filter { it.isNotEmpty() }
+                val unique = parts.distinctBy { NameSimilarity.normalize(it) }
+                if (unique.size < parts.size) {
+                    current = current.copy(artist = unique.joinToString(", "))
+                    fixes += "DEDUPED_ARTIST_PARTICIPANTS"
+                }
+            }
+
             // 2. Clean promo / technical noise / embedded "feat." leaking into track.artist
             if (ManualLockField.ARTIST !in locks && current.artist.isNotBlank()) {
                 val rawArtist = current.artist
@@ -301,6 +417,33 @@ object LocalConflictTrackers {
                 if (workSanitized != null && workSanitized != current) {
                     current = workSanitized
                     fixes += "CLEARED_WORK_IN_ARTIST"
+                }
+            }
+
+            // 2b. Artiste vide ou « Unknown » alors que le nom de fichier en donne un clairement
+            if (ManualLockField.ARTIST !in locks &&
+                (current.artist.isBlank() || isPlaceholderArtist(current.artist)) &&
+                fileArtist.isNotBlank() && !isPlaceholderArtist(fileArtist)
+            ) {
+                current = current.copy(artist = fileArtist)
+                fixes += "RESTORED_LOCAL_ARTIST"
+            }
+
+            // 2c. Titres hérités d'anciens scans (« Titre (256k) », « Titre_MQ.kgg », « Titre Lyrics »)
+            if (ManualLockField.TITLE !in locks && current.title.isNotBlank()) {
+                var cleanedTitle = V3TrackParsingEngine.cleanTrailingTitleNoise(FilenameCanonicalizer.canonicalize(current.title))
+                // Titre = nom de fichier brut « Artiste - Titre » : ne garder que le titre
+                if (fileArtist.isNotBlank() && fileTitle.isNotBlank() && " - " in cleanedTitle &&
+                    artistMatchesFn(cleanedTitle.substringBefore(" - "), fileArtist)
+                ) {
+                    cleanedTitle = fileTitle
+                }
+                if (cleanedTitle.isNotBlank() &&
+                    cleanedTitle != current.title &&
+                    NameSimilarity.normalize(cleanedTitle).length >= 2
+                ) {
+                    current = current.copy(title = cleanedTitle)
+                    fixes += "CLEANED_TITLE_NOISE"
                 }
             }
 
@@ -336,7 +479,7 @@ object LocalConflictTrackers {
 
             // 5. Fill empty featuredArtists / versionTag purely from local cues
             val localFeats = (structured.featuredArtists + filenameStructured.featuredArtists).distinct()
-            if (current.featuredArtists.isBlank() && localFeats.isNotEmpty()) {
+            if (ManualLockField.FEATURED !in locks && current.featuredArtists.isBlank() && localFeats.isNotEmpty()) {
                 current = current.copy(featuredArtists = localFeats.joinToString(", "))
                 fixes += "RESTORED_LOCAL_FEATS"
             }
@@ -364,6 +507,15 @@ object LocalConflictTrackers {
             auditEntries = audits
         )
     }
+
+    private val pureThemeCueTitleRegex =
+        Regex("""(?i)^(?:(?:official|creditless|full|tv[\s-]?size)\s+)*(?:opening|ending|op|ed)\s*\d{0,2}(?:\s*v\d)?$""")
+
+    private fun looseFold(text: String): String =
+        text.lowercase().filter { it.isLetterOrDigit() }
+
+    private val themeCueInTitleRegex =
+        Regex("""(?i)(?<![\p{L}\p{N}])(?:opening|ending|op|ed)\s*\d{0,2}(?![\p{L}\p{N}])""")
 
     private fun pickRightfulCatalogOwner(
         track: TrackEntity,
