@@ -87,7 +87,6 @@ import com.example.domain.model.ScrollPositionState
 import com.example.domain.model.SmartPlaylistGroup
 import com.example.domain.model.SortOption
 import com.example.domain.model.WorkCategory
-import com.example.ui.components.IdentificationFilterBar
 import com.example.ui.components.SortMenuPill
 import com.example.ui.components.matchesProfileIdentificationFilter
 import com.example.ui.components.rememberPersistedLazyGridState
@@ -250,7 +249,7 @@ fun PlaylistsSheetContent(
     LaunchedEffect(persistedIdentificationFilter) {
         if (persistedIdentificationFilter != null) localIdentificationFilter = persistedIdentificationFilter
     }
-    val identificationFilter = localIdentificationFilter
+    val identificationFilter = IdentificationFilter.ALL
     fun updateIdentificationFilter(filter: IdentificationFilter) {
         localIdentificationFilter = filter
         onSelectIdentificationFilter?.invoke(filter)
@@ -570,11 +569,6 @@ fun PlaylistsSheetContent(
                         testTag = "work_list_search_${category.name.lowercase()}"
                     )
 
-                    IdentificationFilterBar(
-                        selectedFilter = identificationFilter,
-                        onSelectFilter = ::updateIdentificationFilter,
-                        testTagPrefix = "work_id_filter"
-                    )
 
                     if (workSelectionMode) {
                         SelectionActionBar(
@@ -881,11 +875,6 @@ fun PlaylistsSheetContent(
                         testTag = "artist_list_search"
                     )
 
-                    IdentificationFilterBar(
-                        selectedFilter = identificationFilter,
-                        onSelectFilter = ::updateIdentificationFilter,
-                        testTagPrefix = "artist_id_filter"
-                    )
 
                     if (artistSelectionMode) {
                         SelectionActionBar(
@@ -1170,11 +1159,6 @@ fun PlaylistsSheetContent(
                         testTag = "personal_list_search"
                     )
 
-                    IdentificationFilterBar(
-                        selectedFilter = identificationFilter,
-                        onSelectFilter = ::updateIdentificationFilter,
-                        testTagPrefix = "personal_id_filter"
-                    )
 
                     if (personalSelectionMode) {
                         SelectionActionBar(

@@ -85,7 +85,6 @@ import com.example.ui.components.AddToPlaylistDialog
 import com.example.ui.components.AlphabetIndexBar
 import com.example.ui.components.ConfirmPermanentDeleteDialog
 import com.example.ui.components.FolderTileIcon
-import com.example.ui.components.IdentificationFilterBar
 import com.example.ui.components.OneUiCategoryTabs
 import com.example.ui.components.OneUiContentSheet
 import com.example.ui.components.ScrollToTopButton
@@ -250,7 +249,8 @@ fun LibraryScreen(
     LaunchedEffect(persistedIdentificationFilter) {
         if (persistedIdentificationFilter != null) localIdentificationFilter = persistedIdentificationFilter
     }
-    val identificationFilter = localIdentificationFilter
+    // Plus de filtre d'identification ici (réservé à la page Identification) : toujours « Tous ».
+    val identificationFilter = IdentificationFilter.ALL
     fun updateIdentificationFilter(filter: IdentificationFilter) {
         localIdentificationFilter = filter
         onSelectIdentificationFilter?.invoke(filter)
@@ -553,11 +553,6 @@ fun LibraryScreen(
                                 Icon(Icons.AutoMirrored.Rounded.QueueMusic, contentDescription = "Tout en file")
                             }
                         }
-                        IdentificationFilterBar(
-                            selectedFilter = identificationFilter,
-                            onSelectFilter = ::updateIdentificationFilter,
-                            testTagPrefix = "folder_detail_id_filter"
-                        )
                         HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), thickness = 0.5.dp)
 
                         val showFolderTracksTop by remember {
@@ -638,11 +633,6 @@ fun LibraryScreen(
                             }
                         }
 
-                        IdentificationFilterBar(
-                            selectedFilter = identificationFilter,
-                            onSelectFilter = ::updateIdentificationFilter,
-                            testTagPrefix = "folders_id_filter"
-                        )
 
                         if (folderGroups.isEmpty()) {
                             Column(
@@ -833,34 +823,18 @@ fun LibraryScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Button(
-                                    onClick = { onPlayFromIndex(sortedTracks, 0) },
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.weight(1f).height(48.dp).testTag("library_play_all_btn")
-                                ) {
-                                    Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(20.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Tout lire", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
-                                }
-                                androidx.compose.material3.OutlinedButton(
-                                    onClick = { onPlayFromIndex(sortedTracks.shuffled(), 0) },
-                                    shape = RoundedCornerShape(12.dp),
-                                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                                    modifier = Modifier.weight(1f).height(48.dp).testTag("library_shuffle_btn")
-                                ) {
-                                    Icon(Icons.Rounded.Shuffle, null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("Aléatoire", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
-                                }
+                                com.example.ui.components.GhostPillButton(
+                                    "Tout lire", Icons.Rounded.PlayArrow, { onPlayFromIndex(sortedTracks, 0) },
+                                    Modifier.testTag("library_play_all_btn")
+                                )
+                                com.example.ui.components.GhostPillButton(
+                                    "Aléatoire", Icons.Rounded.Shuffle, { onPlayFromIndex(sortedTracks.shuffled(), 0) },
+                                    Modifier.testTag("library_shuffle_btn")
+                                )
                             }
                         }
                     }
 
-                    IdentificationFilterBar(
-                        selectedFilter = identificationFilter,
-                        onSelectFilter = ::updateIdentificationFilter,
-                        testTagPrefix = "library_id_filter"
-                    )
 
                     if (sortedTracks.isEmpty()) {
                         Column(

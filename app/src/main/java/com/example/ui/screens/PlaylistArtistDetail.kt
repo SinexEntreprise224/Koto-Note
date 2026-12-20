@@ -55,7 +55,6 @@ import com.example.domain.model.ArtistPlaylistGroup
 import com.example.domain.model.IdentificationFilter
 import com.example.domain.model.ScrollPositionState
 import com.example.domain.model.WorkCategory
-import com.example.ui.components.IdentificationFilterBar
 import com.example.ui.components.matchesIdentificationFilter
 import com.example.ui.components.rememberPersistedLazyListState
 import com.example.ui.theme.ConfidenceMint
@@ -291,11 +290,6 @@ internal fun ArtistDetailView(
 
             if (group.tracks.isNotEmpty()) {
                 item {
-                    IdentificationFilterBar(
-                        selectedFilter = identificationFilter,
-                        onSelectFilter = onSelectIdentificationFilter,
-                        testTagPrefix = "artist_detail_id_filter"
-                    )
                 }
             }
 

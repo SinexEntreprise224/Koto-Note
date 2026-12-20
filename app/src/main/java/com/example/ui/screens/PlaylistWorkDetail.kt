@@ -58,7 +58,6 @@ import com.example.domain.model.AnimeThemeType
 import com.example.domain.model.IdentificationFilter
 import com.example.domain.model.ScrollPositionState
 import com.example.domain.model.WorkCategory
-import com.example.ui.components.IdentificationFilterBar
 import com.example.ui.components.matchesIdentificationFilter
 import com.example.ui.components.rememberPersistedLazyListState
 import com.example.ui.theme.ConfidenceMint
@@ -312,11 +311,6 @@ internal fun WorkDetailView(
 
             if (group.totalCount > 0) {
                 item {
-                    IdentificationFilterBar(
-                        selectedFilter = identificationFilter,
-                        onSelectFilter = onSelectIdentificationFilter,
-                        testTagPrefix = "work_detail_id_filter"
-                    )
                 }
             }
 

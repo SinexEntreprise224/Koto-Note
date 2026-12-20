@@ -67,7 +67,6 @@ import com.example.domain.model.IdentificationFilter
 import com.example.domain.model.ScrollPositionState
 import com.example.domain.model.SmartPlaylistGroup
 import com.example.domain.model.WorkCategory
-import com.example.ui.components.IdentificationFilterBar
 import com.example.ui.components.TrackCoverArt
 import com.example.ui.components.matchesIdentificationFilter
 import com.example.ui.components.rememberPersistedLazyListState
@@ -272,11 +271,6 @@ internal fun PersonalPlaylistDetailView(
                     }
                 }
                 item {
-                    IdentificationFilterBar(
-                        selectedFilter = identificationFilter,
-                        onSelectFilter = onSelectIdentificationFilter,
-                        testTagPrefix = "personal_detail_id_filter"
-                    )
                 }
             }
 

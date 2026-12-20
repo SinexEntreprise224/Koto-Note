@@ -224,27 +224,15 @@ private fun HeroCard(
                     style = MaterialTheme.typography.bodyLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(
-                        onClick = onPlayAll,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f).height(50.dp).testTag("home_play_all_btn"),
-                        colors = ButtonDefaults.buttonColors(containerColor = primary, contentColor = MaterialTheme.colorScheme.onPrimary)
-                    ) {
-                        Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(20.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Tout lire", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
-                    }
-                    OutlinedButton(
-                        onClick = onShuffle,
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                        modifier = Modifier.weight(1f).height(50.dp).testTag("home_shuffle_btn")
-                    ) {
-                        Icon(Icons.Rounded.Shuffle, null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Aléatoire", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
-                    }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    com.example.ui.components.GhostPillButton(
+                        "Tout lire", Icons.Rounded.PlayArrow, onPlayAll,
+                        Modifier.testTag("home_play_all_btn")
+                    )
+                    com.example.ui.components.GhostPillButton(
+                        "Aléatoire", Icons.Rounded.Shuffle, onShuffle,
+                        Modifier.testTag("home_shuffle_btn")
+                    )
                 }
                 lines.forEach { line ->
                     Row(
