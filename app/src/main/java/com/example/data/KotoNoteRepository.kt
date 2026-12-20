@@ -3,6 +3,7 @@ package com.example.data
 import android.content.Context
 import android.net.Uri
 import com.example.data.backup.BackupExportResult
+import com.example.domain.model.CollabArtists
 import com.example.data.backup.BackupImportResult
 import com.example.data.backup.KotoNoteBackupExporter
 import com.example.data.backup.KotoNoteBackupImporter
@@ -252,19 +253,46 @@ class KotoNoteRepository(
         val forbiddenCorpus = AnimeArtistExclusionTracker.buildCorpus(works, tracks)
 
         val profilesByKey = profiles.associateBy { it.normalizedKey.trim().lowercase() }
-        val groupedTracks = tracks
-            .filter { it.artist.isNotBlank() }
-            .groupBy { it.artist.trim().lowercase() }
+
+        // Un morceau appartient à CHAQUE artiste crédité (principal + featuring) ;
+        // à partir de 2 artistes, il appartient aussi à un groupe « collaboration » distinct.
+        val groupedTracks = LinkedHashMap<String, MutableList<TrackEntity>>()
+        val displayByKey = HashMap<String, String>()
+        val collabTracks = LinkedHashMap<String, MutableList<TrackEntity>>()
+        val collabParticipants = HashMap<String, List<String>>()
+        val partnerCounts = HashMap<String, MutableMap<String, Int>>()
+        for (track in tracks) {
+            val people = CollabArtists.participants(track)
+            if (people.isEmpty()) continue
+            for (name in people) {
+                val k = CollabArtists.key(name)
+                displayByKey.putIfAbsent(k, name)
+                groupedTracks.getOrPut(k) { mutableListOf() }.add(track)
+            }
+            if (people.size >= 2) {
+                val ck = CollabArtists.collabKey(people)
+                collabTracks.getOrPut(ck) { mutableListOf() }.add(track)
+                collabParticipants.putIfAbsent(ck, people)
+                for (name in people) {
+                    val me = CollabArtists.key(name)
+                    for (other in people) {
+                        if (CollabArtists.key(other) == me) continue
+                        val m = partnerCounts.getOrPut(me) { mutableMapOf() }
+                        m[other] = (m[other] ?: 0) + 1
+                    }
+                }
+            }
+        }
         val artistCatalogsByKey = allCatalogs
             .filter { it.ownerType == CatalogOwnerType.ARTIST }
             .groupBy { it.ownerKey.trim().lowercase() }
 
         val allKeys = (groupedTracks.keys + profilesByKey.keys).map { it.trim().lowercase() }.distinct()
-        return allKeys.mapNotNull { key ->
+        val artistGroups = allKeys.mapNotNull { key ->
             val profile = profilesByKey[key]
             val artistTracks = groupedTracks[key].orEmpty()
             val displayName = profile?.displayName?.takeIf { it.isNotBlank() }
-                ?: artistTracks.firstOrNull()?.artist?.trim()?.takeIf { it.isNotBlank() }
+                ?: displayByKey[key]?.takeIf { it.isNotBlank() }
                 ?: return@mapNotNull null
 
             if (AnimeArtistExclusionTracker.isBlockedAnimeAsArtist(displayName, forbiddenCorpus, associatedTracks = artistTracks)) {
@@ -284,22 +312,35 @@ class KotoNoteRepository(
                 researchAttempts = profile?.researchAttempts ?: 0,
                 completeness = completeness,
                 tracks = artistTracks,
-                catalogTracks = artistCatalogsByKey[key].orEmpty()
+                catalogTracks = artistCatalogsByKey[key].orEmpty(),
+                collabPartners = partnerCounts[key].orEmpty().entries
+                    .sortedWith(compareByDescending<Map.Entry<String, Int>> { it.value }.thenBy { it.key.lowercase() })
+                    .map { it.key to it.value }
             )
-        }.sortedBy { it.artistName.lowercase() }
+        }
+        val collabGroups = collabTracks.map { (ck, list) ->
+            val people = collabParticipants.getValue(ck)
+            ArtistPlaylistGroup(
+                artistName = CollabArtists.collabDisplayName(people),
+                completeness = ProfileCompleteness(hasName = true, hasImage = true),
+                tracks = list,
+                isCollab = true,
+                participants = people
+            )
+        }
+        return (artistGroups + collabGroups).sortedBy { it.artistName.lowercase() }
     }
 
+    /** Doublons d'artistes uniquement (variantes d'orthographe). */
     suspend fun computeProbableEntityDuplicatesOnce(): List<ProbableEntityDuplicate> = withContext(Dispatchers.Default) {
         val tracks = dao.getAllActiveTracksOnce()
         val workProfiles = dao.getAnimeProfilesOnce()
         val artistProfiles = dao.getArtistProfilesOnce()
         val allCatalogs = dao.getAllCatalogTracksOnce()
         val dismissed = dao.getDismissedDuplicatePairsOnce().map { it.pairKey }.toSet()
-        val works = buildWorkPlaylistGroups(tracks, workProfiles, allCatalogs)
         val artists = buildArtistPlaylistGroups(tracks, artistProfiles, workProfiles, allCatalogs)
-        val artistDups = DuplicateAnalyzer.findProbableArtistDuplicates(artists, dismissed)
-        val workDups = DuplicateAnalyzer.findProbableWorkDuplicates(works, dismissed)
-        (artistDups + workDups).distinctBy { it.pairKey }.sortedByDescending { it.similarityPercent }
+        DuplicateAnalyzer.findProbableArtistDuplicates(artists, dismissed)
+            .sortedByDescending { it.similarityPercent }
     }
 
     // Unified Works (Animes, Séries, Films) with 2-criteria completeness (Nom + Image) & catalog tracks
@@ -474,6 +515,7 @@ class KotoNoteRepository(
 
         if (enrichNewAndUnidentified) {
             val candidates = dao.getAllActiveTracksOnce()
+                .filter { !com.example.data.recognition.FilenameCanonicalizer.isMarkedNonMusic(it.researchAttempts) }
                 .filter { !it.computeCompleteness().isComplete || it.lastAnalyzedAt == 0L }
                 .sortedBy { it.researchAttempts }
                 .take(25)
@@ -1020,13 +1062,6 @@ class KotoNoteRepository(
         storageManager.finalizeDeletedRecords(tracks)
 
     // Duplicates Analysis & Probable Entity Duplicate Tracker
-    suspend fun computeDuplicates(): List<DuplicateGroup> = withContext(Dispatchers.IO) {
-        val tracks = dao.getAllActiveTracksOnce()
-        DuplicateAnalyzer.analyze(tracks) { uriStr ->
-            scanner.computeFullSha256(Uri.parse(uriStr))
-        }
-    }
-
     suspend fun dismissProbableDuplicatePair(candidate: ProbableEntityDuplicate) = withContext(Dispatchers.IO) {
         dao.upsertDismissedDuplicatePair(
             DismissedDuplicatePairEntity(
@@ -1409,11 +1444,49 @@ class KotoNoteRepository(
         }
     }
 
+    /**
+     * Supprime la fiche artiste et le détache réellement de ses morceaux :
+     * - artiste principal : champ vidé ET verrouillé (sinon le scan/l'identification le réassigne) ;
+     * - featuring : retiré de la liste (verrou `FEATURED`).
+     * Les fichiers audio ne sont jamais touchés.
+     */
     suspend fun deleteArtistProfilesKeepingTracks(artistNames: List<String>) = withContext(Dispatchers.IO) {
-        val keys = artistNames.map { it.trim().lowercase() }.filter { it.isNotBlank() }.distinct()
-        if (keys.isNotEmpty()) {
-            dao.deleteArtistProfilesKeepingTracks(keys)
+        val keys = artistNames.map { CollabArtists.key(it) }.filter { it.isNotBlank() }.distinct()
+        if (keys.isEmpty()) return@withContext
+        val affected = dao.getAllActiveTracksOnce().mapNotNull { t ->
+            val people = CollabArtists.participants(t)
+            // Trois façons d'être visé : un des artistes crédités, la chaîne artiste complète
+            // (« A、B », « A - Titre »), ou le groupe collaboration affiché « A & B ».
+            val hit = people.any { CollabArtists.key(it) in keys } ||
+                CollabArtists.key(t.artist) in keys ||
+                (people.size >= 2 && CollabArtists.key(CollabArtists.collabDisplayName(people)) in keys)
+            if (hit) t to people else null
         }
+        for ((t, people) in affected) {
+            val wholeCredit = CollabArtists.key(t.artist) in keys ||
+                (people.size >= 2 && CollabArtists.key(CollabArtists.collabDisplayName(people)) in keys)
+            val updated = if (wholeCredit) {
+                t.copy(artist = "", featuredArtists = "", singer = "")
+                    .withLockedManualFields(setOf(ManualLockField.ARTIST, ManualLockField.FEATURED))
+            } else {
+                detachArtists(t, people, keys)
+            }
+            dao.updateTrack(updated)
+        }
+        keys.forEach { key ->
+            dao.deleteArtistProfileByKey(key)
+            dao.deleteCatalogTracksForOwner(CatalogOwnerType.ARTIST, key)
+        }
+    }
+
+    /** Retire [keys] des crédits d'un morceau : si l'artiste principal part, le premier featuring le remplace. */
+    private fun detachArtists(track: TrackEntity, people: List<String>, keys: List<String>): TrackEntity {
+        val remaining = people.filter { CollabArtists.key(it) !in keys }
+        return track.copy(
+            artist = remaining.firstOrNull().orEmpty(),
+            featuredArtists = remaining.drop(1).joinToString(", "),
+            singer = ""
+        ).withLockedManualFields(setOf(ManualLockField.ARTIST, ManualLockField.FEATURED))
     }
 
     suspend fun assignTrackToWork(
@@ -1552,8 +1625,25 @@ class KotoNoteRepository(
         tracks.size
     }
 
-    suspend fun removeTrackFromArtist(track: TrackEntity) = withContext(Dispatchers.IO) {
-        dao.updateTrack(track.copy(artist = ""))
+    /**
+     * Retire un morceau d'un artiste ([artistName]) de façon durable.
+     * Pour une collaboration (plusieurs noms), le morceau est retiré de chaque participant listé.
+     */
+    suspend fun removeTrackFromArtist(track: TrackEntity, artistName: String) = withContext(Dispatchers.IO) {
+        val fresh = dao.getTrackById(track.id) ?: track
+        val people = CollabArtists.participants(fresh)
+        val keys = CollabArtists.participants(fresh.copy(artist = artistName, featuredArtists = ""))
+            .map { CollabArtists.key(it) }
+            .ifEmpty { listOf(CollabArtists.key(artistName)) }
+        // Groupe collab « A & B » : on retire le morceau de la collab seulement (les participants gardent leur crédit principal)
+        val isCollabName = people.size >= 2 &&
+            CollabArtists.collabKey(people) == CollabArtists.collabKey(CollabArtists.collabDisplayName(listOf(artistName)).split(" & "))
+        val updated = if (isCollabName) {
+            fresh.copy(featuredArtists = "").withLockedManualFields(setOf(ManualLockField.FEATURED))
+        } else {
+            detachArtists(fresh, people, keys)
+        }
+        dao.updateTrack(updated)
         runCatching { rematchExistingCatalogsAgainstLibrary() }
     }
 
@@ -1867,6 +1957,9 @@ class KotoNoteRepository(
                 words = adjustedWords,
                 hasNativeWordTimings = adjustedWords.isNotEmpty()
             )
+            // Le décalage se répercute sur toutes les lignes suivantes de la chanson
+            val shifted = SyncedLyricsCodec.shiftLinesAfter(updatedLines, lineIndex, delta)
+            return@withContext saveSyncedLyricsLines(track, shifted)
         }
         saveSyncedLyricsLines(track, updatedLines)
     }

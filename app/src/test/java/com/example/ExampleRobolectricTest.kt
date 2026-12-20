@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -50,6 +51,9 @@ class ExampleRobolectricTest {
   @Test
   fun `main activity launches and navigates tabs and drawer without crashing`() {
     composeRule.waitForIdle()
+    // L'app démarre sur l'Accueil : ouvrir la Bibliothèque via la barre du bas
+    composeRule.onNodeWithTag("nav_library").performClick()
+    composeRule.waitForIdle()
     // Top library tabs: Morceaux (0) -> Playlists (1) -> all 5 playlist sub-tabs -> Dossiers (2) -> Morceaux (0)
     composeRule.onNodeWithTag("lib_tab_1").performClick()
     composeRule.waitForIdle()
@@ -65,18 +69,22 @@ class ExampleRobolectricTest {
     // Open hamburger drawer and visit each secondary screen
     val drawerTags = listOf(
       "drawer_identification",
-      "drawer_queue",
       "drawer_duplicates",
       "drawer_stats",
       "drawer_sources",
       "drawer_settings"
     )
     drawerTags.forEach { tag ->
-      composeRule.onNodeWithTag("hamburger_menu_btn").performClick()
+      composeRule.onNodeWithTag("nav_more").performClick()
       composeRule.waitForIdle()
       composeRule.onNodeWithTag(tag).performScrollTo().performClick()
       composeRule.waitForIdle()
-      composeRule.onNodeWithTag("topbar_back_btn").performClick()
+      // Écrans secondaires : flèche retour ; File d'attente (onglet du bas) : retour via l'Accueil
+      if (composeRule.onAllNodesWithTag("topbar_back_btn").fetchSemanticsNodes().isNotEmpty()) {
+        composeRule.onNodeWithTag("topbar_back_btn").performClick()
+      } else {
+        composeRule.onNodeWithTag("nav_home").performClick()
+      }
       composeRule.waitForIdle()
     }
   }
@@ -84,7 +92,7 @@ class ExampleRobolectricTest {
   @Test
   fun `probable duplicates dialog opens and closes cleanly from duplicates screen`() {
     composeRule.waitForIdle()
-    composeRule.onNodeWithTag("hamburger_menu_btn").performClick()
+    composeRule.onNodeWithTag("nav_more").performClick()
     composeRule.waitForIdle()
     composeRule.onNodeWithTag("drawer_duplicates").performClick()
     composeRule.waitForIdle()

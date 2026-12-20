@@ -255,7 +255,13 @@ data class ArtistPlaylistGroup(
         hasImage = !imageLocalPath.isNullOrBlank() || !imageRemoteUrl.isNullOrBlank()
     ),
     val tracks: List<com.example.data.local.TrackEntity> = emptyList(),
-    val catalogTracks: List<com.example.data.local.CatalogTrackEntity> = emptyList()
+    val catalogTracks: List<com.example.data.local.CatalogTrackEntity> = emptyList(),
+    /** Vrai pour un groupe « collaboration » (2 artistes ou plus), calculé et non persisté. */
+    val isCollab: Boolean = false,
+    /** Participants d'une collaboration (artiste principal en premier). */
+    val participants: List<String> = emptyList(),
+    /** Pour un artiste : avec qui il a chanté, et combien de morceaux (tri décroissant). */
+    val collabPartners: List<Pair<String, Int>> = emptyList()
 )
 
 data class PersonalPlaylistGroup(

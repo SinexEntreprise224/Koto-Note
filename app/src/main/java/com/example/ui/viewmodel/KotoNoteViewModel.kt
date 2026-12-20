@@ -23,7 +23,6 @@ import com.example.domain.model.AnimeThemeType
 import com.example.domain.model.AnimeTrackDraft
 import com.example.domain.model.ArtistPlaylistGroup
 import com.example.domain.model.CatalogOwnerType
-import com.example.domain.model.DuplicateGroup
 import com.example.domain.model.FolderGroup
 import com.example.domain.model.FolderRuleType
 import com.example.domain.model.IdentificationField
@@ -32,7 +31,9 @@ import com.example.domain.model.ListeningStatsSummary
 import com.example.domain.model.LyricsAppearanceConfig
 import com.example.domain.model.LyricsFormat
 import com.example.domain.model.MaintenanceStatusSnapshot
-import com.example.domain.model.NameSimilarity
+import com.example.domain.search.SearchFold
+import com.example.domain.search.SearchIndex
+import com.example.domain.search.SearchIndexCache
 import com.example.domain.model.ProbableEntityDuplicate
 import com.example.domain.model.RecognitionMode
 import com.example.domain.model.SleepScheduleConfig
@@ -51,7 +52,9 @@ import com.example.worker.SleepScanScheduler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -67,6 +70,8 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
+
+private const val SEARCH_DEBOUNCE_MS = 120L
 
 data class PendingLyricsExport(
     val track: TrackEntity,
@@ -199,22 +204,26 @@ class KotoNoteViewModel(application: Application) : AndroidViewModel(application
     private val _selectedModeFilter = MutableStateFlow<RecognitionMode?>(null)
     val selectedModeFilter: StateFlow<RecognitionMode?> = _selectedModeFilter.asStateFlow()
 
+    /** Requête anti-rebond : la saisie reste instantanée, le filtrage attend 120 ms d'accalmie. */
+    @OptIn(FlowPreview::class)
+    private val debouncedSearchQuery = _searchQuery
+        .debounce { if (it.isBlank()) 0L else SEARCH_DEBOUNCE_MS }
+        .map { it.trim() }
+        .distinctUntilChanged()
+
+    private val librarySearchIndexCache = SearchIndexCache<TrackEntity>()
+
     val filteredTracks: StateFlow<List<TrackEntity>> = combine(
         allTracks,
-        _searchQuery,
+        debouncedSearchQuery,
         _selectedModeFilter
     ) { tracks, query, mode ->
-        tracks.filter { track ->
-            val matchesMode = mode == null || track.recognitionMode == mode
-            val q = query.trim().lowercase()
-            val matchesQuery = q.isEmpty() ||
-                track.title.lowercase().contains(q) ||
-                track.fileName.lowercase().contains(q) ||
-                track.artist.lowercase().contains(q) ||
-                (track.animeTitle?.lowercase()?.contains(q) == true) ||
-                (track.ostWorkTitle?.lowercase()?.contains(q) == true)
-            matchesMode && matchesQuery
+        val byQuery = if (query.isEmpty()) {
+            tracks
+        } else {
+            librarySearchIndexCache.get(tracks, ::buildTrackSearchIndex).filterKeepOrder(query)
         }
+        if (mode == null) byQuery else byQuery.filter { it.recognitionMode == mode }
     }.flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -244,12 +253,12 @@ class KotoNoteViewModel(application: Application) : AndroidViewModel(application
 
     val libraryFolderGroups: StateFlow<List<FolderGroup>> = combine(
         allTracks,
-        _searchQuery,
+        debouncedSearchQuery,
         libraryFolderSortFlow,
         libraryTrackSortFlow,
         libraryTrackIdFilterFlow
     ) { tracks, query, folderSort, trackSort, idFilter ->
-        val q = query.trim().lowercase()
+        val q = SearchFold.fold(query)
         val grouped = tracks
             .groupBy { it.folderPath }
             .mapNotNull { (rawPath, list) ->
@@ -277,7 +286,7 @@ class KotoNoteViewModel(application: Application) : AndroidViewModel(application
                 }
             }
             .filter { g ->
-                q.isEmpty() || g.name.lowercase().contains(q) || g.displayPath.lowercase().contains(q)
+                q.isEmpty() || SearchFold.fold(g.name).contains(q) || SearchFold.fold(g.displayPath).contains(q)
             }
         when (folderSort) {
             SortOption.A_TO_Z -> grouped.sortedBy { it.name.lowercase() }
@@ -290,77 +299,36 @@ class KotoNoteViewModel(application: Application) : AndroidViewModel(application
     }.flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    @OptIn(FlowPreview::class)
+    private val debouncedGlobalQuery = _globalSearchQuery
+        .debounce { if (it.isBlank()) 0L else SEARCH_DEBOUNCE_MS }
+        .map { it.trim() }
+        .distinctUntilChanged()
+
+    private val globalTrackIndexCache = SearchIndexCache<TrackEntity>()
+    private val globalCatalogIndexCache = SearchIndexCache<CatalogTrackEntity>()
+    private val globalArtistIndexCache = SearchIndexCache<ArtistPlaylistGroup>()
+    private val globalWorkIndexCache = SearchIndexCache<AnimePlaylistGroup>()
+
     val globalSearchResults: StateFlow<GlobalSearchResults> = combine(
-        _globalSearchQuery,
+        debouncedGlobalQuery,
         allTracks,
         catalogTracks,
         artistPlaylists,
         allWorkPlaylists
-    ) { rawQuery, tracks, catalogs, artists, works ->
-        val query = rawQuery.trim()
+    ) { query, tracks, catalogs, artists, works ->
         if (query.isBlank()) {
             GlobalSearchResults()
         } else {
-            val matchedTracks = tracks.mapNotNull { track ->
-                val themeTag = buildString {
-                    track.animeThemeType?.let { append(it.labelFr).append(' ') }
-                    track.animeThemeNumber?.let { append("OP$it ED$it $it") }
-                }
-                val score = maxOf(
-                    matchTextRelevance(query, track.title),
-                    matchTextRelevance(query, track.fileName.substringBeforeLast('.')),
-                    matchTextRelevance(query, track.artist),
-                    matchTextRelevance(query, track.animeTitle.orEmpty()),
-                    matchTextRelevance(query, track.ostWorkTitle.orEmpty()),
-                    matchTextRelevance(query, themeTag)
-                )
-                if (score >= 45) track to score else null
-            }.sortedByDescending { it.second }.map { it.first }.take(40)
-
-            val matchedCatalogs = catalogs.mapNotNull { item ->
-                val typeTag = when (item.themeType) {
-                    AnimeThemeType.OPENING -> "opening op ${item.themeNumber ?: ""}"
-                    AnimeThemeType.ENDING -> "ending ed ${item.themeNumber ?: ""}"
-                    AnimeThemeType.INSERT_SONG -> "insert song ost"
-                    AnimeThemeType.OST -> "ost bande originale"
-                    null -> if (item.ownerType != CatalogOwnerType.ARTIST) "ost" else ""
-                }
-                val score = maxOf(
-                    matchTextRelevance(query, item.title),
-                    matchTextRelevance(query, item.ownerDisplayName),
-                    matchTextRelevance(query, item.artistCredit),
-                    matchTextRelevance(query, item.episodeNote.orEmpty()),
-                    matchTextRelevance(query, typeTag)
-                )
-                if (score >= 45) item to score else null
-            }.sortedByDescending { it.second }.map { it.first }.take(40)
-
-            val matchedArtists = artists.mapNotNull { group ->
-                val nameScore = matchTextRelevance(query, group.artistName)
-                val catalogBest = group.catalogTracks.maxOfOrNull { matchTextRelevance(query, it.title) } ?: 0
-                val trackBest = group.tracks.maxOfOrNull {
-                    maxOf(matchTextRelevance(query, it.title), matchTextRelevance(query, it.fileName))
-                } ?: 0
-                val best = maxOf(nameScore, (catalogBest * 0.85f).toInt(), (trackBest * 0.85f).toInt())
-                if (best >= 45) group to best else null
-            }.sortedByDescending { it.second }.map { it.first }.take(25)
-
-            val matchedWorks = works.mapNotNull { group ->
-                val titleScore = matchTextRelevance(query, group.animeTitle)
-                val catScore = matchTextRelevance(query, group.workCategory.singularFr)
-                val catalogBest = group.catalogTracks.maxOfOrNull { matchTextRelevance(query, it.title) } ?: 0
-                val trackBest = group.allTracks.maxOfOrNull {
-                    maxOf(matchTextRelevance(query, it.title), matchTextRelevance(query, it.fileName))
-                } ?: 0
-                val best = maxOf(titleScore, catScore, (catalogBest * 0.85f).toInt(), (trackBest * 0.85f).toInt())
-                if (best >= 45) group to best else null
-            }.sortedByDescending { it.second }.map { it.first }.take(25)
-
             GlobalSearchResults(
-                tracks = matchedTracks,
-                catalogItems = matchedCatalogs,
-                artists = matchedArtists,
-                works = matchedWorks
+                tracks = globalTrackIndexCache.get(tracks, ::buildTrackSearchIndex)
+                    .search(query, limit = 40).map { it.item },
+                catalogItems = globalCatalogIndexCache.get(catalogs, ::buildCatalogSearchIndex)
+                    .search(query, limit = 40).map { it.item },
+                artists = globalArtistIndexCache.get(artists, ::buildArtistSearchIndex)
+                    .search(query, limit = 25).map { it.item },
+                works = globalWorkIndexCache.get(works, ::buildWorkSearchIndex)
+                    .search(query, limit = 25).map { it.item }
             )
         }
     }.flowOn(Dispatchers.Default)
@@ -388,14 +356,6 @@ class KotoNoteViewModel(application: Application) : AndroidViewModel(application
     val identifyingTrackIds: StateFlow<Set<Long>> = _identifyingTrackIds.asStateFlow()
 
     val maintenanceStatus: StateFlow<MaintenanceStatusSnapshot> = app.maintenanceCoordinator.status
-
-    private val _manualDuplicateGroups = MutableStateFlow<List<DuplicateGroup>?>(null)
-    val duplicateGroups: StateFlow<List<DuplicateGroup>> = combine(
-        app.maintenanceCoordinator.observeCachedDuplicateGroups(),
-        _manualDuplicateGroups
-    ) { cached, manual ->
-        manual ?: cached
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _isAnalyzingDuplicates = MutableStateFlow(false)
     val isAnalyzingDuplicates: StateFlow<Boolean> = _isAnalyzingDuplicates.asStateFlow()
@@ -455,6 +415,16 @@ class KotoNoteViewModel(application: Application) : AndroidViewModel(application
                 }
         }
         viewModelScope.launch {
+            // Nettoyage unique des titres/artistes pour la recherche (versionné : relancer en changeant la clé)
+            val prefs = app.getSharedPreferences("kotonote_oneshots", android.content.Context.MODE_PRIVATE)
+            if (!prefs.getBoolean("title_cleanup_v4", false)) {
+                val ok = runCatching { repo.runAllLocalTrackersSilently(includeConsistency = true) }
+                    .onFailure { android.util.Log.e("KotoOneShot", "title_cleanup_v4 a échoué", it) }
+                    .isSuccess
+                if (ok) prefs.edit().putBoolean("title_cleanup_v4", true).apply()
+            }
+        }
+        viewModelScope.launch {
             if (repo.sleepDataStore.recordAppLaunchAndShouldRunLocalTrackers()) {
                 runCatching { repo.runAllLocalTrackersSilently(includeConsistency = true) }
             }
@@ -473,24 +443,62 @@ class KotoNoteViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    private fun matchTextRelevance(query: String, candidate: String): Int {
-        val q = query.trim().lowercase()
-        val c = candidate.trim().lowercase()
-        if (q.isBlank() || c.isBlank()) return 0
-        if (c == q) return 100
-        if (c.startsWith(q)) return 92
-        if (c.contains(q)) return 84
-        val nq = NameSimilarity.normalize(query)
-        val nc = NameSimilarity.normalize(candidate)
-        if (nq.isNotBlank() && nc.isNotBlank()) {
-            if (nc.contains(nq)) return 80
-            val overlap = NameSimilarity.tokenOverlap(nq, nc)
-            val jw = NameSimilarity.jaroWinkler(nq, nc)
-            val best = maxOf(overlap, jw)
-            if (best >= 0.72) return (best * 78).toInt()
+    private fun buildTrackSearchIndex(tracks: List<TrackEntity>): SearchIndex<TrackEntity> =
+        SearchIndex.build(tracks) { t ->
+            listOf(
+                t.title to 100,
+                t.artist to 95,
+                t.animeTitle to 95,
+                t.ostWorkTitle to 95,
+                t.fileName.substringBeforeLast('.') to 90,
+                themeTag(t.animeThemeType, t.animeThemeNumber) to 70
+            )
         }
-        return 0
+
+    private fun themeTag(type: AnimeThemeType?, number: Int?): String? {
+        if (type == null && number == null) return null
+        return buildString {
+            type?.let { append(it.labelFr).append(' ') }
+            number?.let { append("OP$it ED$it $it") }
+        }
     }
+
+    private fun buildCatalogSearchIndex(items: List<CatalogTrackEntity>): SearchIndex<CatalogTrackEntity> =
+        SearchIndex.build(items) { item ->
+            val typeTag = when (item.themeType) {
+                AnimeThemeType.OPENING -> "opening op ${item.themeNumber ?: ""}"
+                AnimeThemeType.ENDING -> "ending ed ${item.themeNumber ?: ""}"
+                AnimeThemeType.INSERT_SONG -> "insert song ost"
+                AnimeThemeType.OST -> "ost bande originale"
+                null -> if (item.ownerType != CatalogOwnerType.ARTIST) "ost" else ""
+            }
+            listOf(
+                item.title to 100,
+                item.ownerDisplayName to 95,
+                item.artistCredit to 95,
+                item.episodeNote to 80,
+                typeTag to 70
+            )
+        }
+
+    private fun buildArtistSearchIndex(groups: List<ArtistPlaylistGroup>): SearchIndex<ArtistPlaylistGroup> =
+        SearchIndex.build(groups) { g ->
+            buildList {
+                add(g.artistName to 100)
+                g.catalogTracks.forEach { add(it.title to 85) }
+                g.tracks.forEach { add(it.title to 85); add(it.fileName.substringBeforeLast('.') to 80) }
+            }
+        }
+
+    private fun buildWorkSearchIndex(groups: List<AnimePlaylistGroup>): SearchIndex<AnimePlaylistGroup> =
+        SearchIndex.build(groups) { g ->
+            buildList {
+                add(g.animeTitle to 100)
+                add(g.workCategory.singularFr to 70)
+                g.catalogTracks.forEach { add(it.title to 85) }
+                g.allTracks.forEach { add(it.title to 85); add(it.fileName.substringBeforeLast('.') to 80) }
+            }
+        }
 
     // Persistent UI & scroll preferences
     fun setLibraryActiveTab(tab: Int) {
@@ -539,10 +547,6 @@ class KotoNoteViewModel(application: Application) : AndroidViewModel(application
 
     fun setWorkCategory(category: WorkCategory) {
         viewModelScope.launch { prefsStore.updateWorkCategory(category) }
-    }
-
-    fun updateLyricsAppearance(config: LyricsAppearanceConfig) {
-        viewModelScope.launch { prefsStore.updateLyricsAppearance(config) }
     }
 
     private val scrollSaveJobs = ConcurrentHashMap<String, Job>()
@@ -958,9 +962,9 @@ class KotoNoteViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun removeTrackFromArtist(track: TrackEntity) {
+    fun removeTrackFromArtist(track: TrackEntity, artistName: String) {
         viewModelScope.launch {
-            repo.removeTrackFromArtist(track)
+            repo.removeTrackFromArtist(track, artistName)
         }
     }
 
@@ -1175,13 +1179,9 @@ class KotoNoteViewModel(application: Application) : AndroidViewModel(application
             _isAnalyzingDuplicates.value = true
             try {
                 runCatching {
-                    val groups = repo.computeDuplicates()
-                    val probable = repo.computeProbableEntityDuplicatesOnce()
-                    groups to probable
-                }.onSuccess { (groups, probable) ->
-                    _manualDuplicateGroups.value = groups
+                    repo.computeProbableEntityDuplicatesOnce()
+                }.onSuccess { probable ->
                     _manualProbableDuplicates.value = probable
-                    app.maintenanceCoordinator.saveCachedDuplicateGroups(groups)
                     app.maintenanceCoordinator.saveCachedProbableDuplicates(probable)
                 }.onFailure { err ->
                     _statusBanner.value = "Analyse des doublons interrompue : ${err.localizedMessage ?: "erreur interne"}"
@@ -1432,12 +1432,6 @@ class KotoNoteViewModel(application: Application) : AndroidViewModel(application
     fun resetAllListeningStats() {
         viewModelScope.launch {
             repo.resetAllListeningStats()
-        }
-    }
-
-    fun refreshWidget() {
-        viewModelScope.launch {
-            runCatching { WidgetSyncManager.syncFromApp(app) }
         }
     }
 

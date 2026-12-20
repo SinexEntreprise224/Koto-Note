@@ -274,6 +274,7 @@ class BackupImportAndFeaturesUiTest {
         assertEquals(1, favoriteClicks)
 
         // Sleep timer -> 30 minutes
+        composeRule.onNodeWithTag("player_more_btn").performClick()
         composeRule.onNodeWithTag("player_sleep_timer_btn").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("sleep_timer_dialog").assertIsDisplayed()
@@ -281,12 +282,14 @@ class BackupImportAndFeaturesUiTest {
         assertEquals(30, chosenMinutes)
 
         // Sleep timer -> End of track
+        composeRule.onNodeWithTag("player_more_btn").performClick()
         composeRule.onNodeWithTag("player_sleep_timer_btn").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("sleep_timer_option_end_of_track").performClick()
         assertTrue(chosenEndOfTrack)
 
         // Speed -> 1.25x
+        composeRule.onNodeWithTag("player_more_btn").performClick()
         composeRule.onNodeWithTag("player_speed_btn").performClick()
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("playback_speed_dialog").assertIsDisplayed()

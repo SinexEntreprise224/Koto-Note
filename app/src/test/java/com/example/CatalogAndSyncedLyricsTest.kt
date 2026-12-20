@@ -10,9 +10,6 @@ import com.example.data.metadata.AudioMetadataEngine
 import com.example.data.preferences.AppPreferencesDataStore
 import com.example.data.recognition.CatalogMatchingEngine
 import com.example.data.recognition.RecognitionEngine
-import com.example.data.remote.LiriQoLineItem
-import com.example.data.remote.LiriQoLineWord
-import com.example.data.remote.LiriQoResponse
 import com.example.domain.model.AnimeThemeType
 import com.example.domain.model.CatalogOwnerType
 import com.example.domain.model.IdentificationFilter
@@ -126,30 +123,7 @@ class CatalogAndSyncedLyricsTest {
     }
 
     @Test
-    fun `liriQo converter preserves word timings and rejects unsynced lyrics`() {
-        val syncedWordResp = LiriQoResponse(
-            artist = "YOASOBI",
-            lines = listOf(
-                LiriQoLineItem(
-                    startTimeMs = 1200L,
-                    words = "Yoru ni kakeru",
-                    syllables = listOf(
-                        LiriQoLineWord(words = "Yoru", startTimeMs = 1200L, duration = 400L),
-                        LiriQoLineWord(words = "ni", startTimeMs = 1600L, duration = 200L),
-                        LiriQoLineWord(words = "kakeru", startTimeMs = 1800L, duration = 600L)
-                    )
-                )
-            )
-        )
-        val converted = LyricsAggregator.convertLiriQoToLrc(syncedWordResp)
-        assertNotNull(converted)
-        assertTrue(converted!!.contains("<00:01.60>ni"))
-
-        val plainOnlyResp = LiriQoResponse(
-            lrc = "Plain text without timestamps\nAnother line"
-        )
-        assertNull(LyricsAggregator.convertLiriQoToLrc(plainOnlyResp))
-
+    fun `cross-source trust ranking prefers corroborated word-timed candidates`() {
         // Cross-source trust ranking: corroborated & word-timed candidate beats uncorroborated single-line entry
         val weak = com.example.data.lyrics.SyncedLyricsCandidate(
             sourceWeight = 28,
@@ -161,6 +135,7 @@ class CatalogAndSyncedLyricsTest {
             titleMatched = true,
             discoveredArtist = null
         )
+        val converted = "[00:01.20]<00:01.20>Yoru <00:01.60>ni <00:01.80>kakeru"
         val strong = com.example.data.lyrics.SyncedLyricsCandidate(
             sourceWeight = 45,
             syncedLrc = converted,

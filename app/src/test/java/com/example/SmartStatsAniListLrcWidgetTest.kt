@@ -359,7 +359,7 @@ class SmartStatsAniListLrcWidgetTest {
                     onAssignTracksToWork = { _, _, _ -> },
                     onRemoveTrackFromWork = {},
                     onAssignTracksToArtist = { _, _ -> },
-                    onRemoveTrackFromArtist = {},
+                    onRemoveTrackFromArtist = { _, _ -> },
                     onFetchAnimeSongSuggestions = { emptySet() },
                     onDismissProbableDuplicate = {},
                     onMergeProbableDuplicate = {},
@@ -418,20 +418,23 @@ class SmartStatsAniListLrcWidgetTest {
         }
 
         composeRule.onNodeWithTag("stats_summary_card").assertIsDisplayed()
+        // Le bloc « Ton récap » occupe de la hauteur : on fait défiler jusqu'au classement.
+        composeRule.onNodeWithTag("stats_recap").assertIsDisplayed()
+        composeRule.onNodeWithTag("stats_list").performScrollToNode(hasTestTag("stats_top_track_77"))
         composeRule.onNodeWithTag("stats_top_track_77").assertIsDisplayed()
         composeRule.onNodeWithTag("stats_tab_1").performClick()
         composeRule.onNodeWithTag("stats_top_work_0").assertIsDisplayed()
         composeRule.onNodeWithTag("stats_tab_2").performClick()
         composeRule.onNodeWithTag("stats_top_artist_0").assertIsDisplayed()
+        composeRule.onNodeWithTag("stats_list").performScrollToNode(hasTestTag("stats_reset_btn"))
         composeRule.onNodeWithTag("stats_reset_btn").performClick()
         composeRule.onNodeWithTag("confirm_reset_stats_btn").performClick()
         assertTrue(resetCalled)
     }
 
     @Test
-    fun `settings screen shows widget refresh and stats actions`() {
+    fun `settings screen shows stats and reset actions`() {
         var openedStats = false
-        var refreshedWidget = false
         var resetStats = false
 
         composeRule.setContent {
@@ -443,7 +446,6 @@ class SmartStatsAniListLrcWidgetTest {
                     onToggleLockScreenPlayer = {},
                     onPreviewLockScreenPlayer = {},
                     onOpenStatistics = { openedStats = true },
-                    onRefreshWidget = { refreshedWidget = true },
                     onResetListeningStats = { resetStats = true }
                 )
             }
@@ -453,10 +455,6 @@ class SmartStatsAniListLrcWidgetTest {
             .performScrollToNode(hasTestTag("settings_open_stats_btn"))
         composeRule.onNodeWithTag("settings_open_stats_btn").performClick()
         assertTrue(openedStats)
-        composeRule.onNodeWithTag("settings_lazy_column")
-            .performScrollToNode(hasTestTag("settings_refresh_widget_btn"))
-        composeRule.onNodeWithTag("settings_refresh_widget_btn").performClick()
-        assertTrue(refreshedWidget)
         composeRule.onNodeWithTag("settings_lazy_column")
             .performScrollToNode(hasTestTag("settings_reset_stats_btn"))
         composeRule.onNodeWithTag("settings_reset_stats_btn").performClick()

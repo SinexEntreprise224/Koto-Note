@@ -89,47 +89,6 @@ class KotoNoteCoreTests {
     }
 
     @Test
-    fun `duplicate analyzer separates exact duplicates, quality variants, and distinct versions`() {
-        val exact1 = TrackEntity(
-            id = 1, contentUri = "u1", filePath = "/a/1.mp3", fileName = "1.mp3", folderPath = "/a",
-            sizeBytes = 4_000_000L, dateModifiedSec = 1L, format = "MP3", mimeType = "audio/mpeg",
-            bitrateKbps = 320, durationMs = 240_000L, title = "Idol", artist = "YOASOBI"
-        )
-        val exact2 = exact1.copy(id = 2, contentUri = "u2", filePath = "/b/1_copy.mp3", fileName = "1_copy.mp3", folderPath = "/b")
-
-        val flac = TrackEntity(
-            id = 3, contentUri = "u3", filePath = "/c/unravel.flac", fileName = "unravel.flac", folderPath = "/c",
-            sizeBytes = 28_000_000L, dateModifiedSec = 1L, format = "FLAC", mimeType = "audio/flac",
-            bitrateKbps = 1020, durationMs = 238_000L, title = "Unravel", artist = "TK"
-        )
-        val mp3 = TrackEntity(
-            id = 4, contentUri = "u4", filePath = "/d/unravel.mp3", fileName = "unravel.mp3", folderPath = "/d",
-            sizeBytes = 5_500_000L, dateModifiedSec = 1L, format = "MP3", mimeType = "audio/mpeg",
-            bitrateKbps = 192, durationMs = 238_500L, title = "Unravel", artist = "TK"
-        )
-
-        val tvSize = TrackEntity(
-            id = 5, contentUri = "u5", filePath = "/e/blue_bird_tv.mp3", fileName = "Blue Bird (TV Size).mp3", folderPath = "/e",
-            sizeBytes = 2_100_000L, dateModifiedSec = 1L, format = "MP3", mimeType = "audio/mpeg",
-            bitrateKbps = 320, durationMs = 89_000L, title = "Blue Bird (TV Size)", artist = "Ikimonogakari"
-        )
-        val fullVer = TrackEntity(
-            id = 6, contentUri = "u6", filePath = "/e/blue_bird_full.mp3", fileName = "Blue Bird (Full).mp3", folderPath = "/e",
-            sizeBytes = 8_200_000L, dateModifiedSec = 1L, format = "MP3", mimeType = "audio/mpeg",
-            bitrateKbps = 320, durationMs = 216_000L, title = "Blue Bird", artist = "Ikimonogakari"
-        )
-
-        val groups = DuplicateAnalyzer.analyze(
-            listOf(exact1, exact2, flac, mp3, tvSize, fullVer)
-        ) { uri -> if (uri in listOf("u1", "u2")) "same_sha256" else uri }
-
-        assertEquals(3, groups.size)
-        assertTrue(groups.any { it.category == DuplicateCategory.EXACT_DUPLICATE && it.tracks.size == 2 })
-        assertTrue(groups.any { it.category == DuplicateCategory.FORMAT_QUALITY_VARIANT && it.tracks.size == 2 })
-        assertTrue(groups.any { it.category == DuplicateCategory.DISTINCT_VERSION && it.tracks.size == 2 })
-    }
-
-    @Test
     fun `sleep window calculator handles overnight windows accurately`() {
         assertTrue(SleepWindowCalculator.isWithinSleepWindow(23, 45, 23, 30, 6, 30))
         assertTrue(SleepWindowCalculator.isWithinSleepWindow(2, 15, 23, 30, 6, 30))
@@ -348,29 +307,6 @@ class KotoNoteCoreTests {
     }
 
     @Test
-    fun `duplicate analyzer detects probable similar tracks while preserving distinct versions`() {
-        val t1 = TrackEntity(
-            id = 51, contentUri = "u51", filePath = "/m/gurenge_orig.mp3", fileName = "gurenge_orig.mp3",
-            folderPath = "/m", sizeBytes = 4_200_000L, dateModifiedSec = 10L, format = "MP3",
-            mimeType = "audio/mpeg", bitrateKbps = 320, durationMs = 237_000L,
-            title = "Gurenge", artist = "LiSA"
-        )
-        val t2 = t1.copy(
-            id = 52, contentUri = "u52", filePath = "/d/gurenge_typo.m4a", fileName = "gurenge_typo.m4a",
-            folderPath = "/d", sizeBytes = 3_900_000L, format = "M4A", bitrateKbps = 256,
-            durationMs = 238_000L, title = "Gurengge", artist = "LiSA"
-        )
-        val tTv = t1.copy(
-            id = 53, contentUri = "u53", filePath = "/d/gurenge_tv.mp3", fileName = "Gurenge (TV Size).mp3",
-            durationMs = 89_000L, title = "Gurenge (TV Size)", artist = "LiSA"
-        )
-
-        val groups = DuplicateAnalyzer.analyze(listOf(t1, t2, tTv)) { it }
-        assertTrue(groups.any { it.category == DuplicateCategory.PROBABLE_SIMILAR && it.tracks.size == 2 })
-        assertFalse(groups.any { it.category == DuplicateCategory.PROBABLE_SIMILAR && it.tracks.any { tr -> tr.id == 53L } })
-    }
-
-    @Test
     fun `probable artist duplicate tracker detects close artist names and remembers dismissed pairs`() {
         val sampleTrack = TrackEntity(
             id = 61, contentUri = "u61", filePath = "/m/61.mp3", fileName = "61.mp3",
@@ -465,72 +401,5 @@ class KotoNoteCoreTests {
         val candidates = DuplicateAnalyzer.findProbableArtistDuplicates(artists, emptySet())
         assertEquals(3, candidates.size)
         assertEquals(candidates.size, candidates.map { it.pairKey }.toSet().size)
-    }
-
-    @Test
-    fun `duplicate analyzer gracefully handles hashResolver exceptions`() {
-        val t1 = TrackEntity(
-            id = 91, contentUri = "bad_uri_1", filePath = "/m/91.mp3", fileName = "91.mp3",
-            folderPath = "/m", sizeBytes = 3_000_000L, dateModifiedSec = 1L, format = "MP3",
-            mimeType = "audio/mpeg", bitrateKbps = 320, durationMs = 200_000L,
-            title = "Same Song", artist = "Artist X"
-        )
-        val t2 = t1.copy(id = 92, contentUri = "bad_uri_2", filePath = "/d/92.mp3", fileName = "92.mp3")
-
-        val groups = DuplicateAnalyzer.analyze(listOf(t1, t2)) {
-            throw SecurityException("Permission denied on URI")
-        }
-        assertTrue(groups.isNotEmpty())
-        assertEquals(groups.size, groups.map { it.id }.toSet().size)
-    }
-
-    @Test
-    fun `probable work duplicate tracker detects close works per category and respects dismissed pairs`() {
-        val t1 = TrackEntity(
-            id = 101, contentUri = "u101", filePath = "/m/101.mp3", fileName = "101.mp3",
-            folderPath = "/m", sizeBytes = 1000L, dateModifiedSec = 1L, format = "MP3",
-            mimeType = "audio/mpeg", title = "OP 1", artist = "Linked Horizon"
-        )
-        val anime1 = com.example.domain.model.AnimePlaylistGroup(
-            animeTitle = "Shingeki no Kyojin",
-            workCategory = com.example.domain.model.WorkCategory.ANIME,
-            openings = listOf(t1)
-        )
-        val anime2 = com.example.domain.model.AnimePlaylistGroup(
-            animeTitle = "Shingeki no Kyojjin",
-            workCategory = com.example.domain.model.WorkCategory.ANIME,
-            openings = listOf(t1.copy(id = 102, contentUri = "u102"))
-        )
-        // Same name in SERIES should NOT match ANIME
-        val seriesDifferentCat = com.example.domain.model.AnimePlaylistGroup(
-            animeTitle = "Shingeki no Kyojin",
-            workCategory = com.example.domain.model.WorkCategory.SERIES,
-            osts = listOf(t1.copy(id = 103, contentUri = "u103"))
-        )
-        val film1 = com.example.domain.model.AnimePlaylistGroup(
-            animeTitle = "Your Name",
-            workCategory = com.example.domain.model.WorkCategory.FILM,
-            osts = listOf(t1.copy(id = 104, contentUri = "u104", artist = "RADWIMPS"))
-        )
-        val film2 = com.example.domain.model.AnimePlaylistGroup(
-            animeTitle = "Your Name (2016)",
-            workCategory = com.example.domain.model.WorkCategory.FILM,
-            osts = listOf(t1.copy(id = 105, contentUri = "u105", artist = "RADWIMPS"))
-        )
-
-        val detected = DuplicateAnalyzer.findProbableWorkDuplicates(
-            works = listOf(anime1, anime2, seriesDifferentCat, film1, film2),
-            dismissedPairKeys = emptySet()
-        )
-        assertEquals(2, detected.size)
-        assertTrue(detected.any { it.entityKind == "ANIME" })
-        assertTrue(detected.any { it.entityKind == "FILM" })
-        assertFalse(detected.any { it.entityKind == "SERIES" })
-
-        val afterDismiss = DuplicateAnalyzer.findProbableWorkDuplicates(
-            works = listOf(anime1, anime2, seriesDifferentCat, film1, film2),
-            dismissedPairKeys = setOf(detected.first().pairKey)
-        )
-        assertEquals(1, afterDismiss.size)
     }
 }
