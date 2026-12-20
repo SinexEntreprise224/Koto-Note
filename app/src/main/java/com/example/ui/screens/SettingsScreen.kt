@@ -75,6 +75,8 @@ fun SettingsScreen(
         requireCharging: Boolean
     ) -> Unit,
     onUpdatePreferences: (autoWriteTags: Boolean, defaultMode: RecognitionMode) -> Unit,
+    onToggleLockScreenPlayer: (Boolean) -> Unit,
+    onPreviewLockScreenPlayer: () -> Unit,
     onOpenStatistics: () -> Unit = {},
     onResetListeningStats: () -> Unit = {},
     maintenanceStatus: MaintenanceStatusSnapshot = MaintenanceStatusSnapshot(),
@@ -110,6 +112,46 @@ fun SettingsScreen(
         ) {
             // Apparence : thèmes Nocturne (sombre / gris / clair)
             item { AppearanceCard() }
+
+            // Lock-Screen Player Card
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    shape = RoundedCornerShape(20.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(Icons.Rounded.Lock, null, tint = MaterialTheme.colorScheme.primary)
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Lecteur sur écran verrouillé", style = MaterialTheme.typography.titleLarge)
+                                Text(
+                                    "Écran de lecture dédié quand l'écran s'éteint pendant la musique.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = sleepConfig.lockScreenPlayerEnabled,
+                                onCheckedChange = onToggleLockScreenPlayer,
+                                modifier = Modifier.testTag("lockscreen_player_switch")
+                            )
+                        }
+                        TextButton(
+                            onClick = onPreviewLockScreenPlayer,
+                            modifier = Modifier.testTag("lockscreen_preview_btn")
+                        ) {
+                            Text("Voir l'aperçu")
+                        }
+                    }
+                }
+            }
 
             // Sleep-Window Background Scheduler Card
             item {
@@ -527,7 +569,7 @@ private fun AppearanceCard() {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("Apparence", style = MaterialTheme.typography.titleLarge)
             Text(
-                "Sombre pour l'OLED, gris pour les longues sessions, clair en plein jour.",
+                "Gris pour les longues sessions, clair en plein jour.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

@@ -778,6 +778,12 @@ fun KotoNoteAppScaffold(
                                     savedScrollPositions = persistedUiState.scrollPositions,
                                     onSaveScroll = viewModel::saveScrollPosition,
                                     onSaveSleepSchedule = viewModel::updateSleepSchedule,
+                                    onToggleLockScreenPlayer = viewModel::updateLockScreenPlayerEnabled,
+                                    onPreviewLockScreenPlayer = {
+                                        context.startActivity(
+                                            Intent(context, com.example.ui.screens.LockScreenPlayerActivity::class.java)
+                                        )
+                                    },
                                     onUpdatePreferences = viewModel::updatePreferences,
                                     onOpenStatistics = {
                                         navController.navigate(StatisticsRoute) { launchSingleTop = true }

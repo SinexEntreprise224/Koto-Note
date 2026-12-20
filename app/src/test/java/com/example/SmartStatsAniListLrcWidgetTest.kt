@@ -443,6 +443,8 @@ class SmartStatsAniListLrcWidgetTest {
                     sleepConfig = SleepScheduleConfig(),
                     onSaveSleepSchedule = { _, _, _, _, _, _, _ -> },
                     onUpdatePreferences = { _, _ -> },
+                    onToggleLockScreenPlayer = {},
+                    onPreviewLockScreenPlayer = {},
                     onOpenStatistics = { openedStats = true },
                     onResetListeningStats = { resetStats = true }
                 )
