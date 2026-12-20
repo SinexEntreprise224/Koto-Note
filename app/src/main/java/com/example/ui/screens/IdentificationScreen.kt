@@ -1,5 +1,18 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.border
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -56,6 +69,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -196,16 +210,23 @@ fun IdentificationScreen(
             Button(
                 onClick = onReIdentifyAllIncomplete,
                 enabled = incompleteTracks.isNotEmpty() && !autoResearchActive,
-                shape = RoundedCornerShape(999.dp),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                    contentColor = MaterialTheme.colorScheme.primary,
+                    disabledContainerColor = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.05f)
+                ),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .height(44.dp)
                     .testTag("relaunch_all_research_btn")
             ) {
                 if (autoResearchActive) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(16.dp),
                         strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.onPrimary
+                        color = MaterialTheme.colorScheme.primary
                     )
                     Spacer(Modifier.width(8.dp))
                     Text("Recherche en cours…")
@@ -261,11 +282,15 @@ fun IdentificationScreen(
                         Card(
                             colors = CardDefaults.cardColors(
                                 containerColor = if (isThisTrackLoaded) {
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
-                                } else MaterialTheme.colorScheme.surfaceVariant
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.09f)
+                                } else androidx.compose.ui.graphics.Color.White.copy(alpha = 0.045f)
                             ),
-                            border = if (isThisTrackLoaded) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null,
-                            shape = RoundedCornerShape(20.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (isThisTrackLoaded) MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+                                else androidx.compose.ui.graphics.Color.White.copy(alpha = 0.06f)
+                            ),
+                            shape = RoundedCornerShape(18.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(18.dp))
@@ -387,91 +412,74 @@ fun IdentificationScreen(
                                     modifier = Modifier.testTag("completeness_gauge_${track.id}")
                                 )
 
+                                var showFields by remember(track.id) { mutableStateOf(false) }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            onReIdentify(
-                                                track,
-                                                if (track.modeValidated) track.recognitionMode else null
-                                            )
-                                        },
+                                    IdActionPill(
+                                        label = "Relancer",
+                                        icon = if (isBusy) null else Icons.Rounded.Search,
+                                        busy = isBusy,
                                         enabled = !isBusy,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("relaunch_track_btn_${track.id}")
-                                    ) {
-                                        if (isBusy) {
-                                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                        } else {
-                                            Icon(Icons.Rounded.Search, null, modifier = Modifier.size(16.dp))
-                                        }
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Relancer")
-                                    }
-                                    OutlinedButton(
-                                        onClick = { editingTrack = track },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("edit_track_btn_${track.id}")
-                                    ) {
-                                        Icon(Icons.Rounded.Edit, null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Corriger")
-                                    }
+                                        tag = "relaunch_track_btn_${track.id}",
+                                        modifier = Modifier.weight(1f)
+                                    ) { onReIdentify(track, if (track.modeValidated) track.recognitionMode else null) }
+                                    IdActionPill(
+                                        label = "Corriger",
+                                        icon = Icons.Rounded.Edit,
+                                        tag = "edit_track_btn_${track.id}",
+                                        modifier = Modifier.weight(1f)
+                                    ) { editingTrack = track }
                                     if (!completeness.isComplete || track.confidenceStatus != ConfidenceStatus.CONFIRMED_USER) {
-                                        Button(
-                                            onClick = {
-                                                if (completeness.isComplete) {
-                                                    onSaveAndConfirmChoice(track.copy(modeValidated = true), true, false)
-                                                } else {
-                                                    editingTrack = track
-                                                }
-                                            },
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .testTag("confirm_track_btn_${track.id}")
+                                        IdActionPill(
+                                            label = if (completeness.isComplete) "Valider" else "Compléter",
+                                            icon = Icons.Rounded.Check,
+                                            filled = true,
+                                            tag = "confirm_track_btn_${track.id}",
+                                            modifier = Modifier.weight(1f)
                                         ) {
-                                            Icon(Icons.Rounded.Check, null, modifier = Modifier.size(16.dp))
-                                            Spacer(Modifier.width(4.dp))
-                                            Text(if (completeness.isComplete) "Valider" else "Compléter")
+                                            if (completeness.isComplete) {
+                                                onSaveAndConfirmChoice(track.copy(modeValidated = true), true, false)
+                                            } else {
+                                                editingTrack = track
+                                            }
                                         }
+                                    }
+                                    IconButton(
+                                        onClick = { showFields = !showFields },
+                                        modifier = Modifier.size(36.dp).testTag("id_fields_toggle_${track.id}")
+                                    ) {
+                                        Icon(
+                                            Icons.Rounded.Tune,
+                                            contentDescription = "Relancer un seul champ",
+                                            tint = if (showFields) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(20.dp)
+                                        )
                                     }
                                 }
 
-                                // Per-field quick single-element relaunch row
-                                FlowRow(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    IdentificationField.entries.forEach { field ->
-                                        Surface(
-                                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
-                                            shape = RoundedCornerShape(999.dp),
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(999.dp))
-                                                .clickable(enabled = !isBusy) { onReIdentifyField(track, field) }
-                                                .testTag("relaunch_field_${track.id}_${field.name.lowercase()}")
-                                        ) {
+                                // Relance d'un seul champ : repliée par défaut pour alléger la liste
+                                androidx.compose.animation.AnimatedVisibility(visible = showFields) {
+                                    FlowRow(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        IdentificationField.entries.forEach { field ->
                                             Row(
-                                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(999.dp))
+                                                    .background(androidx.compose.ui.graphics.Color.White.copy(alpha = 0.06f))
+                                                    .clickable(enabled = !isBusy) { onReIdentifyField(track, field) }
+                                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                                                    .testTag("relaunch_field_${track.id}_${field.name.lowercase()}"),
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                                             ) {
-                                                Icon(
-                                                    Icons.Rounded.Refresh,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.primary,
-                                                    modifier = Modifier.size(12.dp)
-                                                )
-                                                Text(
-                                                    text = field.labelFr,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurface
-                                                )
+                                                Icon(Icons.Rounded.Refresh, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(12.dp))
+                                                Text(field.labelFr, style = MaterialTheme.typography.labelSmall)
                                             }
                                         }
                                     }
@@ -511,7 +519,7 @@ fun IdentificationScreen(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, androidx.compose.material3.ExperimentalMaterial3Api::class)
 @Composable
 private fun TrackEditDialog(
     track: TrackEntity,
@@ -609,371 +617,366 @@ private fun TrackEditDialog(
         if (hasSyncedLyrics) SyncedLyricsCodec.parseSynced(track.syncedLyricsLrc).size else 0
     }
 
-    AlertDialog(
+    val accent = MaterialTheme.colorScheme.primary
+    val fieldShape = RoundedCornerShape(14.dp)
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        unfocusedBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f),
+        focusedBorderColor = accent,
+        unfocusedContainerColor = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.04f),
+        focusedContainerColor = androidx.compose.ui.graphics.Color.White.copy(alpha = 0.06f)
+    )
+    val confirmLabel = when {
+        titleChanged -> "Continuer"
+        draftCompleteness.isComplete -> "Valider 100%"
+        else -> "Enregistrer (${draftCompleteness.percent}%)"
+    }
+
+    androidx.compose.material3.ModalBottomSheet(
         onDismissRequest = onDismiss,
-        title = { Text("Écouter, Modifier & Compléter") },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Button(
-                    onClick = onTogglePlay,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("edit_dialog_play_btn")
+        sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.background,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+        dragHandle = null
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.background,
+            modifier = Modifier.fillMaxHeight().fillMaxWidth().testTag("track_edit_sheet")
+        ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Barre du haut : fermer + titre
+                Row(
+                    modifier = Modifier.fillMaxWidth().statusBarsPadding().height(60.dp).padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                        contentDescription = null
+                    IconButton(onClick = onDismiss, modifier = Modifier.testTag("track_edit_close_btn")) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Fermer")
+                    }
+                    Text(
+                        "Modifier le morceau",
+                        fontFamily = com.example.ui.theme.SoraFontFamily,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 20.sp,
+                        modifier = Modifier.weight(1f).padding(start = 4.dp)
                     )
-                    Spacer(Modifier.width(6.dp))
-                    Text(if (isPlaying) "Mettre en pause" else "Écouter ce morceau")
                 }
 
-                CompletenessProgressGauge(
-                    completeness = draftCompleteness,
-                    isSearching = false,
-                    attempts = track.researchAttempts,
-                    selectedMode = mode
-                )
-
-                // Local track artwork picker
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    TrackCoverArt(
-                        track = draftTrack,
-                        size = 64.dp,
-                        cornerRadius = 14.dp
-                    )
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        OutlinedButton(
-                            onClick = {
-                                artPicker.launch(
-                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                    // En-tête : pochette, aperçu, lecture, jauge
+                    EditSection {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                            TrackCoverArt(track = draftTrack, size = 72.dp, cornerRadius = 16.dp)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(draftTrack.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    draftTrack.artist.ifBlank { "Artiste inconnu" },
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
-                            },
-                            shape = RoundedCornerShape(999.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("track_edit_pick_local_image_btn")
-                        ) {
-                            Icon(Icons.Rounded.PhotoLibrary, null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Image locale")
-                        }
-                        if (!removeArtwork && (!localArtPath.isNullOrBlank() || !track.artworkRemoteUrl.isNullOrBlank())) {
-                            TextButton(
-                                onClick = {
-                                    removeArtwork = true
-                                    localArtPath = null
-                                },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            }
+                            IconButton(
+                                onClick = onTogglePlay,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(accent)
+                                    .testTag("edit_dialog_play_btn")
                             ) {
-                                Icon(Icons.Rounded.Delete, null, modifier = Modifier.size(14.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Retirer l'image", color = MaterialTheme.colorScheme.error)
+                                Icon(
+                                    if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                    contentDescription = if (isPlaying) "Mettre en pause" else "Écouter ce morceau",
+                                    tint = MaterialTheme.colorScheme.onPrimary
+                                )
+                            }
+                        }
+                        CompletenessProgressGauge(
+                            completeness = draftCompleteness,
+                            isSearching = false,
+                            attempts = track.researchAttempts,
+                            selectedMode = mode
+                        )
+                    }
+
+                    // Type
+                    EditSection(title = if (modeValidated) "Type" else "Type · à confirmer") {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            RecognitionMode.entries.forEach { m ->
+                                val selected = mode == m
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(40.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(if (selected) accent.copy(alpha = 0.18f) else androidx.compose.ui.graphics.Color.White.copy(alpha = 0.05f))
+                                        .border(1.dp, if (selected) accent else androidx.compose.ui.graphics.Color.Transparent, RoundedCornerShape(12.dp))
+                                        .clickable { mode = m; modeValidated = true }
+                                        .testTag("track_edit_mode_${m.name.lowercase()}"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(m.shortLabel, color = if (selected) accent else MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                }
                             }
                         }
                     }
-                }
 
-                Text(
-                    if (modeValidated) "Type (validé)" else "Type (à confirmer : Animé, Musique ou OST)",
-                    style = MaterialTheme.typography.labelLarge
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    RecognitionMode.entries.forEach { m ->
-                        FilterChip(
-                            selected = mode == m,
-                            onClick = {
-                                mode = m
-                                modeValidated = true
-                            },
-                            label = { Text(m.shortLabel) }
+                    // Informations
+                    EditSection(title = "Informations") {
+                        OutlinedTextField(
+                            value = title,
+                            onValueChange = { title = it },
+                            label = { Text("Titre") },
+                            singleLine = true,
+                            shape = fieldShape,
+                            colors = fieldColors,
+                            modifier = Modifier.fillMaxWidth().testTag("track_edit_title_input")
                         )
-                    }
-                }
-
-                OutlinedButton(
-                    onClick = { onSearchWithMode(draftTrack, null) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("dialog_relaunch_auto_btn")
-                ) {
-                    Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Relancer toute la recherche")
-                }
-                OutlinedButton(
-                    onClick = { onSearchWithMode(draftTrack, mode) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("dialog_relaunch_mode_btn")
-                ) {
-                    Icon(Icons.Rounded.Search, null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Relancer en ${mode.shortLabel}")
-                }
-
-                Text(
-                    text = "Relancer un seul élément :",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    IdentificationField.entries.forEach { field ->
-                        OutlinedButton(
-                            onClick = { onReIdentifyField(draftTrack, field) },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            shape = RoundedCornerShape(999.dp),
-                            modifier = Modifier.testTag("dialog_relaunch_field_${field.name.lowercase()}")
-                        ) {
-                            Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(14.dp))
-                            Spacer(Modifier.width(4.dp))
-                            Text(field.labelFr, style = MaterialTheme.typography.labelMedium)
+                        androidx.compose.animation.AnimatedVisibility(visible = titleChanged) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(StudioCyan.copy(alpha = 0.12f))
+                                    .padding(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(Icons.Rounded.Info, null, tint = StudioCyan, modifier = Modifier.size(16.dp))
+                                Text(
+                                    "Titre modifié : tu choisiras de conserver ou réinitialiser les infos associées à l'enregistrement.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = StudioCyan
+                                )
+                            }
                         }
-                    }
-                }
-
-                OutlinedTextField(
-                    value = title,
-                    onValueChange = { title = it },
-                    label = { Text("Titre") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("track_edit_title_input")
-                )
-
-                if (titleChanged) {
-                    Surface(
-                        color = StudioCyan.copy(alpha = 0.14f),
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(Icons.Rounded.Info, null, tint = StudioCyan, modifier = Modifier.size(16.dp))
+                        OutlinedTextField(
+                            value = artist,
+                            onValueChange = { artist = it },
+                            label = { Text("Artiste (existant ou nouveau)") },
+                            singleLine = true,
+                            shape = fieldShape,
+                            colors = fieldColors,
+                            modifier = Modifier.fillMaxWidth().testTag("track_edit_artist_input")
+                        )
+                        if (matchingArtists.isNotEmpty()) {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
+                                items(matchingArtists) { candidate ->
+                                    FilterChip(
+                                        selected = artist.trim().equals(candidate, ignoreCase = true),
+                                        onClick = { artist = candidate },
+                                        label = { Text(candidate, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                    )
+                                }
+                            }
+                        }
+                        if (isNewArtist) {
                             Text(
-                                text = "Titre modifié : vous pourrez choisir de conserver ou réinitialiser les infos associées lors de l'enregistrement.",
-                                style = MaterialTheme.typography.bodySmall,
+                                "« ${artist.trim()} » sera créé comme nouvel artiste.",
+                                style = MaterialTheme.typography.labelSmall,
                                 color = StudioCyan
                             )
                         }
-                    }
-                }
-
-                OutlinedTextField(
-                    value = artist,
-                    onValueChange = { artist = it },
-                    label = { Text("Artiste (existant ou nouveau)") },
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("track_edit_artist_input")
-                )
-
-                if (matchingArtists.isNotEmpty()) {
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        items(matchingArtists) { candidate ->
-                            FilterChip(
-                                selected = artist.trim().equals(candidate, ignoreCase = true),
-                                onClick = { artist = candidate },
-                                label = { Text(candidate, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                        if (mode == RecognitionMode.ANIME) {
+                            OutlinedTextField(
+                                value = animeTitle, onValueChange = { animeTitle = it }, label = { Text("Anime concerné") },
+                                singleLine = true, shape = fieldShape, colors = fieldColors, modifier = Modifier.fillMaxWidth()
                             )
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(AnimeThemeType.entries.toList()) { t ->
+                                    FilterChip(selected = animeType == t, onClick = { animeType = t }, label = { Text(t.labelFr) })
+                                }
+                            }
+                            if (animeType == AnimeThemeType.OPENING || animeType == AnimeThemeType.ENDING) {
+                                OutlinedTextField(
+                                    value = animeNumStr, onValueChange = { animeNumStr = it }, label = { Text("Numéro OP/ED") },
+                                    singleLine = true, shape = fieldShape, colors = fieldColors, modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                        if (mode == RecognitionMode.OST) {
+                            OutlinedTextField(
+                                value = ostWork, onValueChange = { ostWork = it }, label = { Text("Œuvre d'origine (Film ou Série)") },
+                                singleLine = true, shape = fieldShape, colors = fieldColors, modifier = Modifier.fillMaxWidth()
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf("Film", "Série").forEach { kind ->
+                                    FilterChip(selected = ostType.equals(kind, ignoreCase = true), onClick = { ostType = kind }, label = { Text(kind) })
+                                }
+                            }
+                        }
+                        OutlinedTextField(
+                            value = versionTag,
+                            onValueChange = { versionTag = it },
+                            label = { Text("Version (TV Size, Remix, Sped Up…)") },
+                            singleLine = true,
+                            shape = fieldShape,
+                            colors = fieldColors,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    // Pochette
+                    EditSection(title = "Pochette") {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            OutlinedButton(
+                                onClick = {
+                                    artPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                },
+                                shape = RoundedCornerShape(999.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                modifier = Modifier.testTag("track_edit_pick_local_image_btn")
+                            ) {
+                                Icon(Icons.Rounded.PhotoLibrary, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Image locale")
+                            }
+                            if (!removeArtwork && (!localArtPath.isNullOrBlank() || !track.artworkRemoteUrl.isNullOrBlank())) {
+                                TextButton(onClick = { removeArtwork = true; localArtPath = null }) {
+                                    Icon(Icons.Rounded.Delete, null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.error)
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Retirer", color = MaterialTheme.colorScheme.error)
+                                }
+                            }
                         }
                     }
-                }
 
-                if (isNewArtist) {
-                    Text(
-                        text = "Nouvel artiste « ${artist.trim()} » sera créé automatiquement avec ce morceau.",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = StudioCyan
-                    )
-                }
-
-                // Synced lyrics import & export card
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                            Text(
-                                text = when {
-                                    hasSyncedLyrics -> "Paroles synchronisées : $syncedLineCount ligne(s) horodatée(s)"
-                                    removeLyrics -> "Paroles retirées — la relance cherchera sur d'autres pistes."
-                                    else -> "Aucune parole synchronisée (seuls les formats horodatés sont acceptés)"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = when {
-                                    hasSyncedLyrics -> ConfidenceMint
-                                    removeLyrics -> WarningGold
-                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                }
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    // Paroles
+                    EditSection(title = "Paroles") {
+                        Text(
+                            text = when {
+                                hasSyncedLyrics -> "$syncedLineCount ligne(s) synchronisée(s)"
+                                removeLyrics -> "Paroles retirées — la relance cherchera ailleurs."
+                                else -> "Aucune parole synchronisée (formats horodatés uniquement)"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = when {
+                                hasSyncedLyrics -> ConfidenceMint
+                                removeLyrics -> WarningGold
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(
+                                onClick = { removeLyrics = false; onImportSyncedLyrics() },
+                                shape = RoundedCornerShape(999.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.testTag("identify_import_lyrics_btn")
                             ) {
-                                OutlinedButton(
-                                    onClick = {
-                                        removeLyrics = false
-                                        onImportSyncedLyrics()
-                                    },
-                                    shape = RoundedCornerShape(999.dp),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("identify_import_lyrics_btn")
-                                ) {
-                                    Icon(Icons.Rounded.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Importer")
-                                }
-                                if (hasSyncedLyrics) {
-                                    Box(modifier = Modifier.weight(1f)) {
-                                        OutlinedButton(
-                                            onClick = { showExportMenu = true },
-                                            shape = RoundedCornerShape(999.dp),
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .testTag("identify_export_lrc_btn")
-                                        ) {
-                                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                                            Spacer(Modifier.width(4.dp))
-                                            Text("Exporter")
-                                        }
-                                        DropdownMenu(
-                                            expanded = showExportMenu,
-                                            onDismissRequest = { showExportMenu = false }
-                                        ) {
-                                            LyricsFormat.entries.forEach { format ->
-                                                DropdownMenuItem(
-                                                    text = { Text(format.labelFr) },
-                                                    onClick = {
-                                                        showExportMenu = false
-                                                        onExportLyrics(draftTrack, format)
-                                                    }
-                                                )
-                                            }
+                                Icon(Icons.Rounded.UploadFile, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Importer")
+                            }
+                            if (hasSyncedLyrics) {
+                                Box {
+                                    OutlinedButton(
+                                        onClick = { showExportMenu = true },
+                                        shape = RoundedCornerShape(999.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                        modifier = Modifier.testTag("identify_export_lrc_btn")
+                                    ) {
+                                        Icon(Icons.Rounded.Download, null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("Exporter")
+                                    }
+                                    DropdownMenu(expanded = showExportMenu, onDismissRequest = { showExportMenu = false }) {
+                                        LyricsFormat.entries.forEach { format ->
+                                            DropdownMenuItem(
+                                                text = { Text(format.labelFr) },
+                                                onClick = { showExportMenu = false; onExportLyrics(draftTrack, format) }
+                                            )
                                         }
                                     }
                                 }
-                            }
-                            if (hasSyncedLyrics) {
                                 TextButton(
                                     onClick = { removeLyrics = true },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                                     modifier = Modifier.testTag("track_edit_remove_lyrics_btn")
                                 ) {
-                                    Icon(
-                                        Icons.Rounded.Delete,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.error,
-                                        modifier = Modifier.size(15.dp)
-                                    )
+                                    Icon(Icons.Rounded.Delete, null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(15.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text(
-                                        text = "Retirer les paroles",
-                                        color = MaterialTheme.colorScheme.error
-                                    )
+                                    Text("Retirer", color = MaterialTheme.colorScheme.error)
                                 }
                             }
                         }
                     }
 
-                if (mode == RecognitionMode.ANIME) {
-                    OutlinedTextField(value = animeTitle, onValueChange = { animeTitle = it }, label = { Text("Anime concerné") }, singleLine = true)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        AnimeThemeType.entries.forEach { t ->
-                            FilterChip(
-                                selected = animeType == t,
-                                onClick = { animeType = t },
-                                label = { Text(t.labelFr) }
-                            )
+                    // Relancer la recherche
+                    EditSection(title = "Relancer la recherche") {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            OutlinedButton(
+                                onClick = { onSearchWithMode(draftTrack, null) },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f).testTag("dialog_relaunch_auto_btn")
+                            ) {
+                                Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Tout", maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = { onSearchWithMode(draftTrack, mode) },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f).testTag("dialog_relaunch_mode_btn")
+                            ) {
+                                Icon(Icons.Rounded.Search, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("En ${mode.shortLabel}", maxLines = 1)
+                            }
+                        }
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            IdentificationField.entries.forEach { field ->
+                                Row(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(androidx.compose.ui.graphics.Color.White.copy(alpha = 0.06f))
+                                        .clickable { onReIdentifyField(draftTrack, field) }
+                                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                                        .testTag("dialog_relaunch_field_${field.name.lowercase()}"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Refresh, null, tint = accent, modifier = Modifier.size(13.dp))
+                                    Text(field.labelFr, style = MaterialTheme.typography.labelMedium)
+                                }
+                            }
                         }
                     }
-                    if (animeType == AnimeThemeType.OPENING || animeType == AnimeThemeType.ENDING) {
-                        OutlinedTextField(value = animeNumStr, onValueChange = { animeNumStr = it }, label = { Text("Numéro OP/ED") }, singleLine = true)
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable { writeToFile = !writeToFile }
+                    ) {
+                        Checkbox(checked = writeToFile, onCheckedChange = { writeToFile = it })
+                        Text("Écrire aussi dans le fichier audio si possible", style = MaterialTheme.typography.bodyMedium)
                     }
+                    Spacer(Modifier.height(8.dp))
                 }
 
-                if (mode == RecognitionMode.OST) {
-                    OutlinedTextField(value = ostWork, onValueChange = { ostWork = it }, label = { Text("Œuvre d'origine (Film ou Série)") }, singleLine = true)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("Film", "Série").forEach { kind ->
-                            FilterChip(
-                                selected = ostType.equals(kind, ignoreCase = true),
-                                onClick = { ostType = kind },
-                                label = { Text(kind) }
-                            )
-                        }
-                    }
-                }
-
-                OutlinedTextField(
-                    value = versionTag,
-                    onValueChange = { versionTag = it },
-                    label = { Text("Version (TV Size, Remix, Sped Up…)") },
-                    singleLine = true
-                )
-
+                // Barre d'actions fixe
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.clickable { writeToFile = !writeToFile }
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.92f))
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Checkbox(checked = writeToFile, onCheckedChange = { writeToFile = it })
-                    Text("Écrire directement dans le fichier audio si possible", style = MaterialTheme.typography.bodyMedium)
+                    TextButton(onClick = onDismiss) { Text("Annuler") }
+                    Button(
+                        onClick = {
+                            if (titleChanged) showRenameResetChoice = true else onSave(draftTrack, writeToFile, false)
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.weight(1f).height(48.dp).testTag("edit_dialog_confirm_btn")
+                    ) { Text(confirmLabel, fontWeight = FontWeight.SemiBold) }
                 }
             }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    if (titleChanged) {
-                        showRenameResetChoice = true
-                    } else {
-                        onSave(draftTrack, writeToFile, false)
-                    }
-                },
-                modifier = Modifier.testTag("edit_dialog_confirm_btn")
-            ) {
-                Text(
-                    when {
-                        titleChanged -> "Continuer"
-                        draftCompleteness.isComplete -> "Valider 100%"
-                        else -> "Enregistrer (${draftCompleteness.percent}%)"
-                    }
-                )
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Annuler") }
         }
-    )
+    }
 
     if (showRenameResetChoice) {
         AlertDialog(
@@ -1015,5 +1018,61 @@ private fun TrackEditDialog(
                 }
             }
         )
+    }
+}
+
+
+/** Bloc translucide d'un formulaire d'édition : titre discret + contenu. */
+@Composable
+private fun EditSection(title: String? = null, content: @Composable ColumnScope.() -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(androidx.compose.ui.graphics.Color.White.copy(alpha = 0.045f))
+            .border(1.dp, androidx.compose.ui.graphics.Color.White.copy(alpha = 0.06f), RoundedCornerShape(18.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        if (title != null) {
+            Text(
+                title.uppercase(),
+                style = MaterialTheme.typography.labelSmall,
+                letterSpacing = 1.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        content()
+    }
+}
+
+
+/** Bouton d'action compact et translucide des cartes d'identification. */
+@Composable
+private fun IdActionPill(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector?,
+    tag: String,
+    modifier: Modifier = Modifier,
+    filled: Boolean = false,
+    busy: Boolean = false,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    val accent = MaterialTheme.colorScheme.primary
+    Row(
+        modifier = modifier
+            .height(36.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (filled) accent.copy(alpha = 0.20f) else androidx.compose.ui.graphics.Color.White.copy(alpha = 0.06f))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 4.dp)
+            .testTag(tag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center
+    ) {
+        if (busy) CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+        if (busy) Spacer(Modifier.width(5.dp))
+        Text(label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, color = if (filled) accent else MaterialTheme.colorScheme.onSurface)
     }
 }
