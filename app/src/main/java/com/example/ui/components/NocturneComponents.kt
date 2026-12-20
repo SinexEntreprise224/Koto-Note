@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material3.Badge
@@ -78,58 +79,42 @@ fun NocturneLogo(modifier: Modifier = Modifier, size: Dp = 40.dp) {
 fun NocturneTopBar(
     showBack: Boolean,
     onBack: () -> Unit,
-    onLogo: () -> Unit,
+    title: String,
+    onMenu: () -> Unit,
     onSearch: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    // Navigation à la Samsung Music : un grand titre, la recherche à droite, et un menu ≡ (ou ←) à gauche.
     Column(modifier = modifier.background(MaterialTheme.colorScheme.background).windowInsetsPadding(WindowInsets.statusBars)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                .height(64.dp)
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
             if (showBack) {
-                IconButton(onClick = onBack, modifier = Modifier.size(40.dp).testTag("topbar_back_btn")) {
+                IconButton(onClick = onBack, modifier = Modifier.size(48.dp).testTag("topbar_back_btn")) {
                     Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Retour")
                 }
             } else {
-                NocturneLogo(modifier = Modifier.clickable(onClick = onLogo).testTag("topbar_logo"))
-            }
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                shape = RoundedCornerShape(12.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                modifier = Modifier
-                    .weight(1f)
-                    .height(46.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable(onClick = onSearch)
-                    .testTag("global_search_btn")
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        Icons.Rounded.Search,
-                        contentDescription = "Recherche globale",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        "Rechercher titre, artiste, œuvre…",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                IconButton(onClick = onMenu, modifier = Modifier.size(48.dp).testTag("topbar_menu_btn")) {
+                    Icon(Icons.Rounded.Menu, contentDescription = "Menu")
                 }
             }
+            Text(
+                title,
+                fontFamily = com.example.ui.theme.SoraFontFamily,
+                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                fontSize = 24.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f).padding(start = 6.dp)
+            )
+            IconButton(onClick = onSearch, modifier = Modifier.size(48.dp).testTag("global_search_btn")) {
+                Icon(Icons.Rounded.Search, contentDescription = "Recherche globale")
+            }
         }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f), thickness = 0.5.dp)
     }
 }
 

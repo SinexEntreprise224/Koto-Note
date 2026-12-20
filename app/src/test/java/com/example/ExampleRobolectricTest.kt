@@ -51,8 +51,13 @@ class ExampleRobolectricTest {
   @Test
   fun `main activity launches and navigates tabs and drawer without crashing`() {
     composeRule.waitForIdle()
-    // L'app démarre sur l'Accueil : ouvrir la Bibliothèque via la barre du bas
-    composeRule.onNodeWithTag("nav_library").performClick()
+    // L'app démarre sur l'Accueil, sans barre de navigation en bas : tout passe par le menu ≡
+    composeRule.onNodeWithTag("nav_home").assertDoesNotExist()
+    composeRule.onNodeWithTag("nav_more").assertDoesNotExist()
+    composeRule.onNodeWithTag("topbar_menu_btn").performClick()
+    composeRule.waitForIdle()
+    composeRule.onNodeWithTag("drawer_queue").assertExists()
+    composeRule.onNodeWithTag("drawer_library").performClick()
     composeRule.waitForIdle()
     // Top library tabs: Morceaux (0) -> Playlists (1) -> all 5 playlist sub-tabs -> Dossiers (2) -> Morceaux (0)
     composeRule.onNodeWithTag("lib_tab_1").performClick()
@@ -75,16 +80,12 @@ class ExampleRobolectricTest {
       "drawer_settings"
     )
     drawerTags.forEach { tag ->
-      composeRule.onNodeWithTag("nav_more").performClick()
+      composeRule.onNodeWithTag("topbar_menu_btn").performClick()
       composeRule.waitForIdle()
       composeRule.onNodeWithTag(tag).performScrollTo().performClick()
       composeRule.waitForIdle()
-      // Écrans secondaires : flèche retour ; File d'attente (onglet du bas) : retour via l'Accueil
-      if (composeRule.onAllNodesWithTag("topbar_back_btn").fetchSemanticsNodes().isNotEmpty()) {
-        composeRule.onNodeWithTag("topbar_back_btn").performClick()
-      } else {
-        composeRule.onNodeWithTag("nav_home").performClick()
-      }
+      // Écrans secondaires : flèche retour
+      composeRule.onNodeWithTag("topbar_back_btn").performClick()
       composeRule.waitForIdle()
     }
   }
@@ -92,7 +93,7 @@ class ExampleRobolectricTest {
   @Test
   fun `probable duplicates dialog opens and closes cleanly from duplicates screen`() {
     composeRule.waitForIdle()
-    composeRule.onNodeWithTag("nav_more").performClick()
+    composeRule.onNodeWithTag("topbar_menu_btn").performClick()
     composeRule.waitForIdle()
     composeRule.onNodeWithTag("drawer_duplicates").performClick()
     composeRule.waitForIdle()

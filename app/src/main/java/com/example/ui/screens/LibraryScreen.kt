@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -59,6 +60,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
@@ -347,10 +349,29 @@ fun LibraryScreen(
         }
     }
 
+    // Défilement à la Samsung Music : on glisse horizontalement pour passer d'un onglet à l'autre.
     Column(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
+            .pointerInput(activeTab, selectedFolderPath) {
+                if (selectedFolderPath != null) return@pointerInput
+                var dragX = 0f
+                detectHorizontalDragGestures(
+                    onDragStart = { dragX = 0f },
+                    onDragEnd = {
+                        val target = when {
+                            dragX < -140f -> activeTab + 1
+                            dragX > 140f -> activeTab - 1
+                            else -> activeTab
+                        }.coerceIn(0, 2)
+                        if (target != activeTab) {
+                            updateActiveTab(target)
+                            selectedFolderPath = null
+                        }
+                    }
+                ) { _, delta -> dragX += delta }
+            }
     ) {
         val libStatsLine = remember(allLibraryTracks) {
             val artists = allLibraryTracks.map { it.artist.trim().lowercase() }.filter { it.isNotEmpty() }.distinct().size

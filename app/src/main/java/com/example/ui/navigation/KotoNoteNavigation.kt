@@ -116,7 +116,6 @@ import com.example.ui.components.TrackCoverArt
 import com.example.ui.screens.DuplicatesScreen
 import com.example.ui.screens.IdentificationScreen
 import com.example.ui.screens.LibraryScreen
-import com.example.ui.screens.LockScreenPlayerActivity
 import com.example.ui.screens.PlayerScreen
 import com.example.ui.screens.QueueScreen
 import com.example.ui.screens.SettingsScreen
@@ -171,8 +170,8 @@ fun KotoNoteAppScaffold(
     val isHome = currentDest == null || currentDest.hasRoute<HomeRoute>()
     val isLibraryRoot = currentDest?.hasRoute<LibraryRoute>() == true
     val isQueueTab = currentDest?.hasRoute<QueueRoute>() == true
-    var showMoreSheet by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val drawerState = androidx.compose.material3.rememberDrawerState(androidx.compose.material3.DrawerValue.Closed)
 
     val playback by viewModel.playbackState.collectAsStateWithLifecycle()
     val reviewCount by viewModel.reviewCount.collectAsStateWithLifecycle()
@@ -262,6 +261,94 @@ fun KotoNoteAppScaffold(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
+        androidx.compose.material3.ModalNavigationDrawer(
+            drawerState = drawerState,
+            gesturesEnabled = isHome || isLibraryRoot || isQueueTab || drawerState.isOpen,
+            drawerContent = {
+                androidx.compose.material3.ModalDrawerSheet(
+                    drawerContainerColor = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.testTag("app_drawer")
+                ) {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp)
+                    .padding(bottom = 24.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    com.example.ui.components.NocturneLogo(size = 44.dp)
+                    Spacer(Modifier.width(14.dp))
+                    Text(
+                        "Anime Music",
+                        fontFamily = com.example.ui.theme.SoraFontFamily,
+                        fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                        fontSize = 24.sp
+                    )
+                }
+                MoreSheetRow(Icons.Rounded.Home, "Accueil", 0, isHome, "drawer_home") {
+                    scope.launch { drawerState.close() }; navigateFromDrawer(HomeRoute)
+                }
+                MoreSheetRow(Icons.Rounded.LibraryMusic, "Bibliothèque", 0, isLibraryRoot, "drawer_library") {
+                    scope.launch { drawerState.close() }; navigateFromDrawer(LibraryRoute)
+                }
+                MoreSheetRow(Icons.AutoMirrored.Rounded.QueueMusic, "File d'attente", queueSize, isQueueTab, "drawer_queue") {
+                    scope.launch { drawerState.close() }; navigateFromDrawer(QueueRoute)
+                }
+                MoreSheetRow(Icons.Rounded.Search, "Recherche", 0, false, "drawer_search") {
+                    scope.launch { drawerState.close() }; showGlobalSearchDialog = true
+                }
+                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                drawerItems.forEach { item ->
+                    MoreSheetRow(
+                        icon = item.icon,
+                        label = item.label,
+                        badge = when {
+                            item.route is IdentificationRoute && reviewCount > 0 -> reviewCount
+                            item.route is QueueRoute && queueSize > 0 -> queueSize
+                            else -> 0
+                        },
+                        selected = isRouteSelected(item.route),
+                        tag = item.tag,
+                        onClick = {
+                            scope.launch { drawerState.close() }
+                            navigateFromDrawer(item.route)
+                        }
+                    )
+                }
+                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                MoreSheetRow(
+                    icon = Icons.Rounded.Archive,
+                    label = if (isExportingBackup) "Export en cours..." else "Exporter (.zip)",
+                    badge = 0,
+                    selected = false,
+                    tag = "drawer_export_zip",
+                    onClick = {
+                        if (!isExportingBackup) {
+                            scope.launch { drawerState.close() }
+                            onExportAllToZip()
+                        }
+                    }
+                )
+                MoreSheetRow(
+                    icon = Icons.Rounded.Restore,
+                    label = if (isImportingBackup) "Restauration en cours..." else "Importer / Restaurer (.zip)",
+                    badge = 0,
+                    selected = false,
+                    tag = "drawer_import_zip",
+                    onClick = {
+                        if (!isImportingBackup) {
+                            scope.launch { drawerState.close() }
+                            showConfirmImportZipDialog = true
+                        }
+                    }
+                )
+            }
+                }
+            }
+        ) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             Scaffold(
                 containerColor = MaterialTheme.colorScheme.background,
@@ -282,7 +369,8 @@ fun KotoNoteAppScaffold(
                         NocturneTopBar(
                             showBack = !(isHome || isLibraryRoot || isQueueTab),
                             onBack = { navController.popBackStack() },
-                            onLogo = { navigateFromDrawer(HomeRoute) },
+                            title = if (isHome || isLibraryRoot || isQueueTab) "Anime Music" else currentTitle,
+                            onMenu = { scope.launch { drawerState.open() } },
                             onSearch = { showGlobalSearchDialog = true }
                         )
                     }
@@ -308,27 +396,6 @@ fun KotoNoteAppScaffold(
                                     onCycleRepeat = { viewModel.playerController.cycleRepeatMode() }
                                 )
                             }
-                            NocturneBottomBar(
-                                items = listOf(
-                                    NocturneNavItem("Accueil", Icons.Rounded.Home, "nav_home", isHome) {
-                                        navigateFromDrawer(HomeRoute)
-                                    },
-                                    NocturneNavItem("Recherche", Icons.Rounded.Search, "nav_search", false) {
-                                        showGlobalSearchDialog = true
-                                    },
-                                    NocturneNavItem("Bibliothèque", Icons.Rounded.LibraryMusic, "nav_library", isLibraryRoot) {
-                                        navigateFromDrawer(LibraryRoute)
-                                    },
-                                    NocturneNavItem("File", Icons.AutoMirrored.Rounded.QueueMusic, "nav_queue", isQueueTab, queueSize) {
-                                        navigateFromDrawer(QueueRoute)
-                                    },
-                                    NocturneNavItem(
-                                        "Plus", Icons.Rounded.MoreHoriz, "nav_more",
-                                        !(isHome || isLibraryRoot || isQueueTab),
-                                        reviewCount
-                                    ) { showMoreSheet = true }
-                                )
-                            )
                         }
                     }
                 }
@@ -702,12 +769,6 @@ fun KotoNoteAppScaffold(
                                     onSaveScroll = viewModel::saveScrollPosition,
                                     onSaveSleepSchedule = viewModel::updateSleepSchedule,
                                     onUpdatePreferences = viewModel::updatePreferences,
-                                    onToggleLockScreenPlayer = viewModel::updateLockScreenPlayerEnabled,
-                                    onPreviewLockScreenPlayer = {
-                                        context.startActivity(
-                                            Intent(context, LockScreenPlayerActivity::class.java)
-                                        )
-                                    },
                                     onOpenStatistics = {
                                         navController.navigate(StatisticsRoute) { launchSingleTop = true }
                                     },
@@ -722,72 +783,6 @@ fun KotoNoteAppScaffold(
                 }
             }
         }
-    }
-
-    if (showMoreSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showMoreSheet = false },
-            containerColor = MaterialTheme.colorScheme.surface,
-            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
-        ) {
-            Column(
-                modifier = Modifier
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 12.dp)
-                    .padding(bottom = 24.dp)
-            ) {
-                Text(
-                    "Plus",
-                    fontFamily = com.example.ui.theme.SoraFontFamily,
-                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
-                    fontSize = 24.sp,
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                )
-                drawerItems.forEach { item ->
-                    MoreSheetRow(
-                        icon = item.icon,
-                        label = item.label,
-                        badge = when {
-                            item.route is IdentificationRoute && reviewCount > 0 -> reviewCount
-                            item.route is QueueRoute && queueSize > 0 -> queueSize
-                            else -> 0
-                        },
-                        selected = isRouteSelected(item.route),
-                        tag = item.tag,
-                        onClick = {
-                            showMoreSheet = false
-                            navigateFromDrawer(item.route)
-                        }
-                    )
-                }
-                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-                MoreSheetRow(
-                    icon = Icons.Rounded.Archive,
-                    label = if (isExportingBackup) "Export en cours..." else "Exporter (.zip)",
-                    badge = 0,
-                    selected = false,
-                    tag = "drawer_export_zip",
-                    onClick = {
-                        if (!isExportingBackup) {
-                            showMoreSheet = false
-                            onExportAllToZip()
-                        }
-                    }
-                )
-                MoreSheetRow(
-                    icon = Icons.Rounded.Restore,
-                    label = if (isImportingBackup) "Restauration en cours..." else "Importer / Restaurer (.zip)",
-                    badge = 0,
-                    selected = false,
-                    tag = "drawer_import_zip",
-                    onClick = {
-                        if (!isImportingBackup) {
-                            showMoreSheet = false
-                            showConfirmImportZipDialog = true
-                        }
-                    }
-                )
-            }
         }
     }
 
