@@ -159,7 +159,7 @@ private fun KotoNoteWidgetContent(
                             text = titleText,
                             maxLines = 1,
                             style = TextStyle(
-                                color = ColorProvider(Color(0xFFF2F4F8)),
+                                color = ColorProvider(Color(0xFFECEDEF)),
                                 fontSize = 14.sp,
                                 fontWeight = FontWeight.Bold
                             )
@@ -169,7 +169,7 @@ private fun KotoNoteWidgetContent(
                             text = subtitleText,
                             maxLines = 1,
                             style = TextStyle(
-                                color = ColorProvider(Color(0xFFA0A8B8)),
+                                color = ColorProvider(Color(0xFF8B8F98)),
                                 fontSize = 11.sp
                             )
                         )
@@ -189,8 +189,8 @@ private fun KotoNoteWidgetContent(
                     modifier = GlanceModifier
                         .fillMaxWidth()
                         .height(3.dp),
-                    color = ColorProvider(Color(0xFF0A84FF)),
-                    backgroundColor = ColorProvider(Color(0xFF2B3242))
+                    color = ColorProvider(Color(0xFF1AD05C)),
+                    backgroundColor = ColorProvider(Color(0xFF25262B))
                 )
                 if (state.durationMs > 0L) {
                     Spacer(GlanceModifier.height(2.dp))
@@ -198,7 +198,7 @@ private fun KotoNoteWidgetContent(
                         Text(
                             text = formatWidgetMs(state.positionMs),
                             style = TextStyle(
-                                color = ColorProvider(Color(0xFF8E96A8)),
+                                color = ColorProvider(Color(0xFF8B8F98)),
                                 fontSize = 9.sp
                             )
                         )
@@ -206,7 +206,7 @@ private fun KotoNoteWidgetContent(
                         Text(
                             text = formatWidgetMs(state.durationMs),
                             style = TextStyle(
-                                color = ColorProvider(Color(0xFF8E96A8)),
+                                color = ColorProvider(Color(0xFF8B8F98)),
                                 fontSize = 9.sp
                             )
                         )
@@ -249,7 +249,7 @@ private fun KotoNoteWidgetContent(
                         modifier = GlanceModifier
                             .size(38.dp)
                             .cornerRadius(19.dp)
-                            .background(ColorProvider(Color(0xFF0A84FF)))
+                            .background(ColorProvider(Color(0xFF1AD05C)))
                             .clickable(actionRunCallback<WidgetPlayPauseAction>()),
                         contentAlignment = Alignment.Center
                     ) {
@@ -309,7 +309,7 @@ private fun KotoNoteWidgetContent(
                                 text = titleText,
                                 maxLines = 1,
                                 style = TextStyle(
-                                    color = ColorProvider(Color(0xFFF2F4F8)),
+                                    color = ColorProvider(Color(0xFFECEDEF)),
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.Bold
                                 )
@@ -318,7 +318,7 @@ private fun KotoNoteWidgetContent(
                                 text = state.artist.ifBlank { "Bibliothèque locale" },
                                 maxLines = 1,
                                 style = TextStyle(
-                                    color = ColorProvider(Color(0xFFA0A8B8)),
+                                    color = ColorProvider(Color(0xFF8B8F98)),
                                     fontSize = 10.sp
                                 )
                             )
@@ -374,7 +374,7 @@ private fun KotoNoteWidgetContent(
                         modifier = GlanceModifier
                             .size(34.dp)
                             .cornerRadius(17.dp)
-                            .background(ColorProvider(Color(0xFF0A84FF)))
+                            .background(ColorProvider(Color(0xFF1AD05C)))
                             .clickable(actionRunCallback<WidgetPlayPauseAction>()),
                         contentAlignment = Alignment.Center
                     ) {
@@ -411,8 +411,8 @@ private fun KotoNoteWidgetContent(
                     modifier = GlanceModifier
                         .fillMaxWidth()
                         .height(2.dp),
-                    color = ColorProvider(Color(0xFF0A84FF)),
-                    backgroundColor = ColorProvider(Color(0xFF2B3242))
+                    color = ColorProvider(Color(0xFF1AD05C)),
+                    backgroundColor = ColorProvider(Color(0xFF25262B))
                 )
             }
         }
@@ -425,7 +425,7 @@ private fun WidgetCover(coverBitmap: Bitmap?, sizeDp: Int) {
         modifier = GlanceModifier
             .size(sizeDp.dp)
             .cornerRadius(10.dp)
-            .background(ColorProvider(Color(0xFF1E222A))),
+            .background(ColorProvider(Color(0xFF141518))),
         contentAlignment = Alignment.Center
     ) {
         if (coverBitmap != null) {

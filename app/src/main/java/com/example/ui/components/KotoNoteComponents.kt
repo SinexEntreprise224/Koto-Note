@@ -51,6 +51,7 @@ import androidx.compose.material.icons.rounded.Forward10
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.MusicNote
@@ -287,32 +288,17 @@ fun OneUiCategoryTabs(
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
-    testTagPrefix: String = "oneui_tab"
+    testTagPrefix: String = "oneui_tab",
+    counts: List<Int?> = emptyList()
 ) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.spacedBy(22.dp),
-        verticalAlignment = Alignment.Bottom
-    ) {
-        tabs.forEachIndexed { index, label ->
-            val selected = index == selectedIndex
-            Text(
-                text = label,
-                fontSize = if (selected) 21.sp else 16.sp,
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                color = if (selected) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable { onSelect(index) }
-                    .padding(vertical = 4.dp)
-                    .testTag("${testTagPrefix}_$index")
-            )
-        }
-    }
+    UnderlineTabs(
+        labels = tabs,
+        selectedIndex = selectedIndex,
+        onSelect = onSelect,
+        modifier = modifier,
+        counts = counts,
+        tagPrefix = testTagPrefix
+    )
 }
 
 @Composable
@@ -320,13 +306,7 @@ fun OneUiContentSheet(
     modifier: Modifier = Modifier,
     content: @Composable ColumnScope.() -> Unit
 ) {
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp),
-        modifier = modifier.fillMaxSize()
-    ) {
-        Column(modifier = Modifier.fillMaxSize(), content = content)
-    }
+    Column(modifier = modifier.fillMaxSize(), content = content)
 }
 
 @Composable
@@ -390,7 +370,7 @@ fun FolderTileIcon(
                 Icon(
                     imageVector = Icons.Rounded.MusicNote,
                     contentDescription = null,
-                    tint = Color(0xFFD1D1D6),
+                    tint = Color(0xFFB5B8BF),
                     modifier = Modifier
                         .size(size * 0.44f)
                         .padding(end = 4.dp, bottom = 3.dp)
@@ -398,7 +378,7 @@ fun FolderTileIcon(
                 Icon(
                     imageVector = Icons.Rounded.Folder,
                     contentDescription = null,
-                    tint = Color(0xFF8E8E93),
+                    tint = Color(0xFF8B8F98),
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(7.dp)
@@ -655,9 +635,9 @@ fun TrackCoverArt(
         }
     }
     val gradient = when (track.recognitionMode) {
-        RecognitionMode.ANIME -> listOf(Color(0xFF14283D), Color(0xFF1E1E26))
-        RecognitionMode.CLASSIC_MUSIC -> listOf(Color(0xFF2D2518), Color(0xFF1B1B20))
-        RecognitionMode.OST -> listOf(Color(0xFF331B24), Color(0xFF1D1B22))
+        RecognitionMode.ANIME -> listOf(Color(0xFF16303F), Color(0xFF141518))
+        RecognitionMode.CLASSIC_MUSIC -> listOf(Color(0xFF152F22), Color(0xFF141518))
+        RecognitionMode.OST -> listOf(Color(0xFF3A1E1B), Color(0xFF141518))
     }
 
     Box(
@@ -683,11 +663,27 @@ fun TrackCoverArt(
                     RecognitionMode.OST -> Icons.Rounded.Movie
                 },
                 contentDescription = null,
-                tint = Color(0xFFB0B0B8),
+                tint = Color.White.copy(alpha = 0.55f),
                 modifier = Modifier.size(size * 0.44f)
             )
         }
     }
+}
+
+@Composable
+fun FormatBadge(format: String, modifier: Modifier = Modifier) {
+    val label = format.trim().uppercase().ifBlank { return }
+    Text(
+        text = label,
+        fontSize = 10.sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = 0.6.sp,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+            .padding(horizontal = 6.dp, vertical = 2.dp)
+    )
 }
 
 @Composable
@@ -699,7 +695,7 @@ fun ModeBadge(mode: RecognitionMode, modifier: Modifier = Modifier) {
     }
     Surface(
         color = bg,
-        shape = RoundedCornerShape(6.dp),
+        shape = RoundedCornerShape(8.dp),
         modifier = modifier
     ) {
         Text(
@@ -854,7 +850,7 @@ fun TrackListRow(
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     val bgColor = if (isPlayingNow) {
-        MaterialTheme.colorScheme.primary.copy(alpha = 0.08f)
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
     } else {
         Color.Transparent
     }
@@ -862,6 +858,8 @@ fun TrackListRow(
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .padding(horizontal = 10.dp, vertical = 1.dp)
+            .clip(RoundedCornerShape(14.dp))
             .background(bgColor)
             .clickable(onClick = onPlay)
             .testTag("track_row_${track.id}")
@@ -869,16 +867,16 @@ fun TrackListRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(start = 8.dp, end = 0.dp, top = 8.dp, bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box {
-                TrackCoverArt(track = track, size = 48.dp, cornerRadius = 12.dp)
+                TrackCoverArt(track = track, size = 50.dp, cornerRadius = 10.dp)
                 if (isPlayingNow) {
                     Box(
                         modifier = Modifier
-                            .size(48.dp)
-                            .clip(RoundedCornerShape(12.dp))
+                            .size(50.dp)
+                            .clip(RoundedCornerShape(10.dp))
                             .background(Color.Black.copy(alpha = 0.5f)),
                         contentAlignment = Alignment.Center
                     ) {
@@ -891,7 +889,7 @@ fun TrackListRow(
                 }
             }
 
-            Spacer(Modifier.width(14.dp))
+            Spacer(Modifier.width(12.dp))
 
             Column(modifier = Modifier.weight(1f)) {
                 Row(
@@ -901,21 +899,12 @@ fun TrackListRow(
                     Text(
                         text = track.title,
                         style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
                         color = if (isPlayingNow) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
-                    if (isFavorite) {
-                        Icon(
-                            imageVector = Icons.Rounded.Favorite,
-                            contentDescription = "Dans les favoris",
-                            tint = OstCoral,
-                            modifier = Modifier
-                                .size(14.dp)
-                                .testTag("track_fav_indicator_${track.id}")
-                        )
-                    }
                 }
                 Spacer(Modifier.height(2.dp))
                 val comp = remember(track) { track.computeCompleteness() }
@@ -1021,6 +1010,7 @@ fun TrackListRow(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    FormatBadge(track.format)
                     ModeBadge(track.recognitionMode)
                     Text(
                         text = formatDurationMs(track.durationMs),
@@ -1044,10 +1034,32 @@ fun TrackListRow(
                 }
             }
 
+            if (onToggleFavorite != null) {
+                IconButton(
+                    onClick = onToggleFavorite,
+                    modifier = Modifier
+                        .size(40.dp)
+                        .then(if (isFavorite) Modifier.testTag("track_fav_indicator_${track.id}") else Modifier.testTag("track_heart_${track.id}"))
+                ) {
+                    Icon(
+                        imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                        contentDescription = if (isFavorite) "Retirer des favoris" else "Ajouter aux favoris",
+                        tint = if (isFavorite) OstCoral else MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+            } else if (isFavorite) {
+                Icon(
+                    imageVector = Icons.Rounded.Favorite,
+                    contentDescription = "Dans les favoris",
+                    tint = OstCoral,
+                    modifier = Modifier.size(18.dp).testTag("track_fav_indicator_${track.id}")
+                )
+            }
             Box {
                 IconButton(
                     onClick = { menuExpanded = true },
-                    modifier = Modifier.testTag("track_menu_${track.id}")
+                    modifier = Modifier.size(40.dp).testTag("track_menu_${track.id}")
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.MoreVert,
@@ -1140,11 +1152,6 @@ fun TrackListRow(
                 }
             }
         }
-        HorizontalDivider(
-            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f),
-            thickness = 0.5.dp,
-            modifier = Modifier.padding(start = 78.dp, end = 16.dp)
-        )
     }
 }
 
@@ -1168,17 +1175,18 @@ fun MiniPlayerBar(
     modifier: Modifier = Modifier
 ) {
     val progress = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
-
-    val hasUnifiedControls = onSeekBack10s != null || onSeekForward10s != null || onToggleShuffle != null || onCycleRepeat != null
+    val hasExtraControls = onSeekBack10s != null || onSeekForward10s != null || onToggleShuffle != null || onCycleRepeat != null
+    var expanded by remember { mutableStateOf(false) }
 
     Surface(
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        shape = RoundedCornerShape(22.dp),
-        shadowElevation = 8.dp,
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(18.dp),
+        shadowElevation = 10.dp,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 10.dp, vertical = 4.dp)
-            .clip(RoundedCornerShape(22.dp))
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .clip(RoundedCornerShape(18.dp))
             .clickable(onClick = onOpenPlayer)
             .testTag("mini_player_bar")
     ) {
@@ -1186,15 +1194,16 @@ fun MiniPlayerBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = if (hasUnifiedControls) 0.dp else 6.dp),
+                    .padding(start = 10.dp, end = 4.dp, top = 8.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TrackCoverArt(track = track, size = 38.dp, cornerRadius = 19.dp)
-                Spacer(Modifier.width(10.dp))
+                TrackCoverArt(track = track, size = 46.dp, cornerRadius = 10.dp)
+                Spacer(Modifier.width(12.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = track.title,
                         style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -1207,136 +1216,95 @@ fun MiniPlayerBar(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                if (!hasUnifiedControls) {
-                    if (onSkipPrevious != null) {
-                        IconButton(
-                            onClick = onSkipPrevious,
-                            modifier = Modifier.testTag("mini_player_prev_btn")
-                        ) {
-                            Icon(
-                                Icons.Rounded.SkipPrevious,
-                                contentDescription = "Précédent",
-                                tint = Color.White,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                    }
-                    IconButton(
-                        onClick = onTogglePlayPause,
-                        modifier = Modifier.testTag("mini_player_play_btn")
-                    ) {
+                if (onSkipPrevious != null) {
+                    IconButton(onClick = onSkipPrevious, modifier = Modifier.size(40.dp).testTag("mini_player_prev_btn")) {
                         Icon(
-                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = if (isPlaying) "Pause" else "Lire",
-                            tint = Color.White,
-                            modifier = Modifier.size(26.dp)
+                            Icons.Rounded.SkipPrevious,
+                            contentDescription = "Précédent",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(24.dp)
                         )
                     }
-                    IconButton(
-                        onClick = onSkipNext,
-                        modifier = Modifier.testTag("mini_player_next_btn")
-                    ) {
+                }
+                IconButton(onClick = onTogglePlayPause, modifier = Modifier.size(44.dp).testTag("mini_player_play_btn")) {
+                    Icon(
+                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = if (isPlaying) "Pause" else "Lire",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(32.dp)
+                    )
+                }
+                IconButton(onClick = onSkipNext, modifier = Modifier.size(40.dp).testTag("mini_player_next_btn")) {
+                    Icon(
+                        Icons.Rounded.SkipNext,
+                        contentDescription = "Suivant",
+                        tint = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+                if (hasExtraControls) {
+                    IconButton(onClick = { expanded = !expanded }, modifier = Modifier.size(40.dp).testTag("mini_player_expand_btn")) {
                         Icon(
-                            Icons.Rounded.SkipNext,
-                            contentDescription = "Suivant",
-                            tint = Color.White,
+                            Icons.Rounded.MoreHoriz,
+                            contentDescription = if (expanded) "Réduire les commandes" else "Plus de commandes",
+                            tint = if (expanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                } else {
+                    IconButton(onClick = onOpenQueue, modifier = Modifier.size(40.dp).testTag("mini_player_queue_btn")) {
+                        Icon(
+                            Icons.AutoMirrored.Rounded.QueueMusic,
+                            contentDescription = "File d'attente",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(22.dp)
                         )
                     }
                 }
-                IconButton(
-                    onClick = onOpenQueue,
-                    modifier = Modifier.testTag("mini_player_queue_btn")
-                ) {
-                    Icon(
-                        Icons.AutoMirrored.Rounded.QueueMusic,
-                        contentDescription = "File d'attente",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
             }
-            if (hasUnifiedControls) {
+            if (hasExtraControls && expanded) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 2.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     if (onToggleShuffle != null) {
-                        IconButton(
-                            onClick = onToggleShuffle,
-                            modifier = Modifier.testTag("mini_player_shuffle_btn")
-                        ) {
+                        IconButton(onClick = onToggleShuffle, modifier = Modifier.testTag("mini_player_shuffle_btn")) {
                             Icon(
                                 imageVector = Icons.Rounded.Shuffle,
                                 contentDescription = if (shuffleEnabled) "Lecture aléatoire activée" else "Lecture dans l'ordre",
                                 tint = if (shuffleEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-                    if (onSkipPrevious != null) {
-                        IconButton(
-                            onClick = onSkipPrevious,
-                            modifier = Modifier.testTag("mini_player_prev_btn")
-                        ) {
-                            Icon(
-                                Icons.Rounded.SkipPrevious,
-                                contentDescription = "Précédent",
-                                tint = Color.White,
-                                modifier = Modifier.size(22.dp)
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
                     if (onSeekBack10s != null) {
-                        IconButton(
-                            onClick = onSeekBack10s,
-                            modifier = Modifier.testTag("mini_player_seek_back_10s_btn")
-                        ) {
+                        IconButton(onClick = onSeekBack10s, modifier = Modifier.testTag("mini_player_seek_back_10s_btn")) {
                             Icon(
                                 imageVector = Icons.Rounded.Replay10,
                                 contentDescription = "Reculer de 10 secondes",
-                                tint = Color.White,
-                                modifier = Modifier.size(20.dp)
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(22.dp)
                             )
                         }
                     }
-                    IconButton(
-                        onClick = onTogglePlayPause,
-                        modifier = Modifier.testTag("mini_player_play_btn")
-                    ) {
+                    IconButton(onClick = onOpenQueue, modifier = Modifier.testTag("mini_player_queue_btn")) {
                         Icon(
-                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = if (isPlaying) "Pause" else "Lire",
-                            tint = Color.White,
-                            modifier = Modifier.size(26.dp)
+                            Icons.AutoMirrored.Rounded.QueueMusic,
+                            contentDescription = "File d'attente",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(22.dp)
                         )
                     }
                     if (onSeekForward10s != null) {
-                        IconButton(
-                            onClick = onSeekForward10s,
-                            modifier = Modifier.testTag("mini_player_seek_forward_10s_btn")
-                        ) {
+                        IconButton(onClick = onSeekForward10s, modifier = Modifier.testTag("mini_player_seek_forward_10s_btn")) {
                             Icon(
                                 imageVector = Icons.Rounded.Forward10,
                                 contentDescription = "Avancer de 10 secondes",
-                                tint = Color.White,
-                                modifier = Modifier.size(20.dp)
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(22.dp)
                             )
                         }
-                    }
-                    IconButton(
-                        onClick = onSkipNext,
-                        modifier = Modifier.testTag("mini_player_next_btn")
-                    ) {
-                        Icon(
-                            Icons.Rounded.SkipNext,
-                            contentDescription = "Suivant",
-                            tint = Color.White,
-                            modifier = Modifier.size(22.dp)
-                        )
                     }
                     if (onCycleRepeat != null) {
                         val repeatDesc = when (repeatMode) {
@@ -1344,15 +1312,12 @@ fun MiniPlayerBar(
                             Player.REPEAT_MODE_ALL -> "Répéter tout"
                             else -> "Lecture continue"
                         }
-                        IconButton(
-                            onClick = onCycleRepeat,
-                            modifier = Modifier.testTag("mini_player_repeat_btn")
-                        ) {
+                        IconButton(onClick = onCycleRepeat, modifier = Modifier.testTag("mini_player_repeat_btn")) {
                             Icon(
                                 imageVector = if (repeatMode == Player.REPEAT_MODE_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
                                 contentDescription = repeatDesc,
                                 tint = if (repeatMode != Player.REPEAT_MODE_OFF) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
@@ -1360,11 +1325,9 @@ fun MiniPlayerBar(
             }
             LinearProgressIndicator(
                 progress = { progress },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(2.dp),
+                modifier = Modifier.fillMaxWidth().height(3.dp),
                 color = MaterialTheme.colorScheme.primary,
-                trackColor = Color.Transparent
+                trackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
             )
         }
     }

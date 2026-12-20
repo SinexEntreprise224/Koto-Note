@@ -109,7 +109,7 @@ class LockScreenPlayerActivity : ComponentActivity() {
         app.playerController.connect()
 
         setContent {
-            KotoNoteTheme(darkTheme = true) {
+            KotoNoteTheme(mode = com.example.ui.theme.KotoThemeMode.DARK) {
                 val playbackState by app.playerController.uiState.collectAsStateWithLifecycle()
                 val queueItems by app.repository.queueFlow.collectAsStateWithLifecycle(initialValue = emptyList())
                 val favoriteIds by app.repository.observeFavoriteTrackIds().collectAsStateWithLifecycle(initialValue = emptySet())
@@ -223,10 +223,10 @@ fun LockScreenPlayerContent(
             .background(
                 Brush.verticalGradient(
                     colors = listOf(
-                        Color(0xFF0A0A0D),
-                        Color(0xFF14101C),
-                        Color(0xFF1B1224),
-                        Color(0xFF09090B)
+                        Color(0xFF0B0C0E),
+                        Color(0xFF0F1A14),
+                        Color(0xFF12241A),
+                        Color(0xFF0B0C0E)
                     )
                 )
             )
@@ -274,7 +274,7 @@ fun LockScreenPlayerContent(
                         .widthIn(max = 260.dp)
                         .aspectRatio(1f)
                         .clip(RoundedCornerShape(28.dp))
-                        .background(Color(0xFF3E3E42)),
+                        .background(Color(0xFF26272C)),
                     contentAlignment = Alignment.Center
                 ) {
                     if (artRequest != null && !imageFailed) {
@@ -314,7 +314,7 @@ fun LockScreenPlayerContent(
                     text = track?.let { t ->
                         t.artist.ifBlank { t.animeTitle ?: t.ostWorkTitle ?: "Inconnu" }
                     } ?: "KotoNote",
-                    color = Color(0xFFB5B5BE),
+                    color = Color(0xFFB5B8BF),
                     fontSize = 14.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,

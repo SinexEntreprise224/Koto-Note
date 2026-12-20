@@ -78,12 +78,20 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         consumeWidgetIntent(intent)
+        com.example.ui.theme.ThemeState.load(this)
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
         )
 
         setContent {
+            // Barres système : icônes claires sur les thèmes sombres, sombres sur le thème clair.
+            val themeMode = com.example.ui.theme.ThemeState.mode
+            LaunchedEffect(themeMode) {
+                val style = if (themeMode.isDark) SystemBarStyle.dark(Color.TRANSPARENT)
+                else SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                this@MainActivity.enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+            }
             val viewModel: KotoNoteViewModel = viewModel()
             var hasAudioPermission by remember { mutableStateOf(checkAudioPermission()) }
             val pendingDeleteConsent by viewModel.pendingDeleteConsent.collectAsStateWithLifecycle()

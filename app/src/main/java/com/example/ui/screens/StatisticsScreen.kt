@@ -92,7 +92,7 @@ fun StatisticsScreen(
 
     LazyColumn(
         state = listState,
-        modifier = modifier.fillMaxSize(),
+        modifier = modifier.fillMaxSize().testTag("stats_list"),
         contentPadding = PaddingValues(16.dp, 8.dp, 16.dp, 96.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -147,6 +147,35 @@ fun StatisticsScreen(
                             value = "${stats.playedTracksCount}/${stats.totalTracksCount}",
                             modifier = Modifier.weight(1f)
                         )
+                    }
+
+                    if (stats.totalPlays > 0) {
+                        // Récap : cumul depuis le début (aucun historique par année n'est conservé)
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth().testTag("stats_recap")
+                        ) {
+                            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("Ton récap", style = MaterialTheme.typography.titleMedium)
+                                stats.topTracks.firstOrNull()?.let {
+                                    Text("Morceau n°1 : ${it.title} (${it.playCount} écoutes)", style = MaterialTheme.typography.bodyMedium)
+                                }
+                                stats.topArtists.firstOrNull()?.let {
+                                    Text("Artiste n°1 : ${it.name} (${formatListeningDuration(it.totalListeningMs)})", style = MaterialTheme.typography.bodyMedium)
+                                }
+                                stats.topWorks.firstOrNull()?.let {
+                                    Text("Œuvre n°1 : ${it.name} (${it.playCount} écoutes)", style = MaterialTheme.typography.bodyMedium)
+                                }
+                                if (stats.totalTracksCount > 0) {
+                                    Text(
+                                        "Tu as écouté ${stats.playedTracksCount * 100 / stats.totalTracksCount} % de ta bibliothèque.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     if (stats.totalPlays > 0 || stats.totalListeningMs > 0L) {

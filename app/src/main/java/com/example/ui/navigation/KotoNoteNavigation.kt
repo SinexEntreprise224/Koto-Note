@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.background
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -34,6 +35,8 @@ import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.LiveTv
@@ -57,6 +60,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationDrawerItem
+import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
@@ -87,6 +91,16 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavGraph.Companion.findStartDestination
+import com.example.ui.screens.HomeScreen
+import com.example.ui.components.PageHeader
+import com.example.ui.components.NocturneTopBar
+import com.example.ui.components.NocturneNavItem
+import com.example.ui.components.NocturneBottomBar
+import androidx.compose.ui.unit.sp
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.Home
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -108,6 +122,8 @@ import com.example.ui.screens.QueueScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SourcesScreen
 import com.example.ui.screens.StatisticsScreen
+import com.example.ui.screens.DiscoverScreen
+import com.example.ui.screens.StorageScreen
 import com.example.ui.theme.OstCoral
 import com.example.ui.theme.StudioCyan
 import com.example.ui.theme.VinylAmber
@@ -117,6 +133,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 
+@Serializable object HomeRoute
 @Serializable object LibraryRoute
 @Serializable data class IdentificationRoute(val trackId: Long = -1L)
 @Serializable object PlayerRoute
@@ -125,6 +142,8 @@ import kotlinx.serialization.Serializable
 @Serializable object SourcesRoute
 @Serializable object SettingsRoute
 @Serializable object StatisticsRoute
+@Serializable object DiscoverRoute
+@Serializable object StorageRoute
 
 private data class NavEntryItem(
     val label: String,
@@ -149,8 +168,10 @@ fun KotoNoteAppScaffold(
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDest = backStackEntry?.destination
     val isPlayerFullScreen = currentDest?.hasRoute<PlayerRoute>() == true
-    val isLibraryRoot = currentDest == null || currentDest.hasRoute<LibraryRoute>()
-    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val isHome = currentDest == null || currentDest.hasRoute<HomeRoute>()
+    val isLibraryRoot = currentDest?.hasRoute<LibraryRoute>() == true
+    val isQueueTab = currentDest?.hasRoute<QueueRoute>() == true
+    var showMoreSheet by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     val playback by viewModel.playbackState.collectAsStateWithLifecycle()
@@ -182,33 +203,39 @@ fun KotoNoteAppScaffold(
 
     LaunchedEffect(navigateToLibrarySignal) {
         if (navigateToLibrarySignal > 0) {
-            navController.popBackStack(navController.graph.findStartDestination().id, inclusive = false)
+            navController.navigate(LibraryRoute) {
+                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                launchSingleTop = true
+            }
         }
     }
 
     val drawerItems = listOf(
-        NavEntryItem("Bibliothèque", Icons.Rounded.LibraryMusic, LibraryRoute, "drawer_library"),
         NavEntryItem("Identifier", Icons.Rounded.AutoAwesome, IdentificationRoute(), "drawer_identification"),
-        NavEntryItem("File d'attente", Icons.AutoMirrored.Rounded.QueueMusic, QueueRoute, "drawer_queue"),
-        NavEntryItem("Doublons", Icons.Rounded.ContentCopy, DuplicatesRoute, "drawer_duplicates"),
+        NavEntryItem("Doublons d'artistes", Icons.Rounded.ContentCopy, DuplicatesRoute, "drawer_duplicates"),
+        NavEntryItem("Découverte", Icons.Rounded.Explore, DiscoverRoute, "drawer_discover"),
         NavEntryItem("Statistiques", Icons.Rounded.BarChart, StatisticsRoute, "drawer_stats"),
+        NavEntryItem("Stockage & corbeille", Icons.Rounded.Storage, StorageRoute, "drawer_storage"),
         NavEntryItem("Sources et dossiers", Icons.Rounded.FolderOpen, SourcesRoute, "drawer_sources"),
         NavEntryItem("Paramètres & Veille", Icons.Rounded.Settings, SettingsRoute, "drawer_settings")
     )
 
     fun isRouteSelected(route: Any): Boolean = when (route) {
         is LibraryRoute -> isLibraryRoot
+        is HomeRoute -> isHome
         is IdentificationRoute -> currentDest?.hasRoute<IdentificationRoute>() == true
         is QueueRoute -> currentDest?.hasRoute<QueueRoute>() == true
         is DuplicatesRoute -> currentDest?.hasRoute<DuplicatesRoute>() == true
         is StatisticsRoute -> currentDest?.hasRoute<StatisticsRoute>() == true
+        is DiscoverRoute -> currentDest?.hasRoute<DiscoverRoute>() == true
+        is StorageRoute -> currentDest?.hasRoute<StorageRoute>() == true
         is SourcesRoute -> currentDest?.hasRoute<SourcesRoute>() == true
         is SettingsRoute -> currentDest?.hasRoute<SettingsRoute>() == true
         else -> false
     }
 
     fun navigateFromDrawer(route: Any) {
-        if (route is LibraryRoute) {
+        if (route is HomeRoute) {
             navController.popBackStack(navController.graph.findStartDestination().id, inclusive = false)
         } else {
             navController.navigate(route) {
@@ -221,108 +248,20 @@ fun KotoNoteAppScaffold(
     }
 
     val currentTitle = when {
+        isHome -> "Accueil"
         isLibraryRoot -> "Bibliothèque"
         currentDest.hasRoute<IdentificationRoute>() -> "Identification"
         currentDest.hasRoute<QueueRoute>() -> "File d'attente"
-        currentDest.hasRoute<DuplicatesRoute>() -> "Doublons"
+        currentDest.hasRoute<DuplicatesRoute>() -> "Doublons d'artistes"
         currentDest.hasRoute<StatisticsRoute>() -> "Statistiques"
+        currentDest.hasRoute<DiscoverRoute>() -> "Découverte"
+        currentDest.hasRoute<StorageRoute>() -> "Stockage & corbeille"
         currentDest.hasRoute<SourcesRoute>() -> "Sources et dossiers"
         currentDest.hasRoute<SettingsRoute>() -> "Paramètres"
         else -> "Bibliothèque"
     }
 
-    ModalNavigationDrawer(
-        drawerState = drawerState,
-        gesturesEnabled = !isPlayerFullScreen,
-        drawerContent = {
-            ModalDrawerSheet {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                ) {
-                    Column(modifier = Modifier.padding(horizontal = 20.dp, vertical = 18.dp)) {
-                        Text("KotoNote", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.primary)
-                        Text(
-                            "Bibliothèque musicale locale-first",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    HorizontalDivider()
-                    Spacer(Modifier.height(8.dp))
-
-                drawerItems.forEachIndexed { index, item ->
-                    if (index == 1) {
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-                    }
-                    NavigationDrawerItem(
-                        label = { Text(item.label) },
-                        selected = isRouteSelected(item.route),
-                        icon = { Icon(item.icon, null) },
-                        badge = when {
-                            item.route is IdentificationRoute && reviewCount > 0 -> {
-                                { Badge { Text(reviewCount.toString()) } }
-                            }
-                            item.route is QueueRoute && queueSize > 0 -> {
-                                { Badge { Text(queueSize.toString()) } }
-                            }
-                            else -> null
-                        },
-                        onClick = {
-                            scope.launch { drawerState.close() }
-                            navigateFromDrawer(item.route)
-                        },
-                        modifier = Modifier
-                            .padding(horizontal = 12.dp, vertical = 2.dp)
-                            .testTag(item.tag)
-                    )
-                }
-
-                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
-                NavigationDrawerItem(
-                    label = {
-                        Text(if (isExportingBackup) "Export en cours..." else "Exporter (.zip)")
-                    },
-                    selected = false,
-                    icon = { Icon(Icons.Rounded.Archive, null) },
-                    badge = if (isExportingBackup) {
-                        { CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp) }
-                    } else null,
-                    onClick = {
-                        if (!isExportingBackup) {
-                            scope.launch { drawerState.close() }
-                            onExportAllToZip()
-                        }
-                    },
-                    modifier = Modifier
-                        .padding(horizontal = 12.dp, vertical = 2.dp)
-                        .testTag("drawer_export_zip")
-                )
-                NavigationDrawerItem(
-                    label = {
-                        Text(if (isImportingBackup) "Restauration en cours..." else "Importer / Restaurer (.zip)")
-                    },
-                    selected = false,
-                    icon = { Icon(Icons.Rounded.Restore, null) },
-                    badge = if (isImportingBackup) {
-                        { CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp) }
-                    } else null,
-                    onClick = {
-                        if (!isImportingBackup) {
-                            scope.launch { drawerState.close() }
-                            showConfirmImportZipDialog = true
-                        }
-                    },
-                    modifier = Modifier
-                        .padding(horizontal = 12.dp, vertical = 2.dp)
-                        .testTag("drawer_import_zip")
-                )
-                    Spacer(Modifier.height(16.dp))
-                }
-            }
-        }
-    ) {
+    Box(modifier = Modifier.fillMaxSize()) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             Scaffold(
                 containerColor = MaterialTheme.colorScheme.background,
@@ -334,51 +273,17 @@ fun KotoNoteAppScaffold(
                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                             contentColor = MaterialTheme.colorScheme.onSurface,
                             actionColor = MaterialTheme.colorScheme.primary,
-                            shape = RoundedCornerShape(16.dp)
+                            shape = RoundedCornerShape(20.dp)
                         )
                     }
                 },
                 topBar = {
                     if (!isPlayerFullScreen) {
-                        TopAppBar(
-                            title = { Text(currentTitle) },
-                            navigationIcon = {
-                                if (isLibraryRoot) {
-                                    IconButton(
-                                        onClick = { scope.launch { drawerState.open() } },
-                                        modifier = Modifier.testTag("hamburger_menu_btn")
-                                    ) {
-                                        Icon(Icons.Rounded.Menu, contentDescription = "Ouvrir le menu")
-                                    }
-                                } else {
-                                    IconButton(
-                                        onClick = { navController.popBackStack() },
-                                        modifier = Modifier.testTag("topbar_back_btn")
-                                    ) {
-                                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Retour")
-                                    }
-                                }
-                            },
-                            actions = {
-                                IconButton(
-                                    onClick = { showGlobalSearchDialog = true },
-                                    modifier = Modifier.testTag("global_search_btn")
-                                ) {
-                                    Icon(Icons.Rounded.Search, contentDescription = "Recherche globale")
-                                }
-                                IconButton(
-                                    onClick = { navController.navigate(QueueRoute) { launchSingleTop = true } },
-                                    modifier = Modifier.testTag("topbar_queue_btn")
-                                ) {
-                                    Icon(Icons.AutoMirrored.Rounded.QueueMusic, contentDescription = "File d'attente")
-                                }
-                            },
-                            colors = TopAppBarDefaults.topAppBarColors(
-                                containerColor = MaterialTheme.colorScheme.background,
-                                titleContentColor = MaterialTheme.colorScheme.onBackground,
-                                navigationIconContentColor = MaterialTheme.colorScheme.onBackground,
-                                actionIconContentColor = MaterialTheme.colorScheme.onBackground
-                            )
+                        NocturneTopBar(
+                            showBack = !(isHome || isLibraryRoot || isQueueTab),
+                            onBack = { navController.popBackStack() },
+                            onLogo = { navigateFromDrawer(HomeRoute) },
+                            onSearch = { showGlobalSearchDialog = true }
                         )
                     }
                 },
@@ -403,6 +308,27 @@ fun KotoNoteAppScaffold(
                                     onCycleRepeat = { viewModel.playerController.cycleRepeatMode() }
                                 )
                             }
+                            NocturneBottomBar(
+                                items = listOf(
+                                    NocturneNavItem("Accueil", Icons.Rounded.Home, "nav_home", isHome) {
+                                        navigateFromDrawer(HomeRoute)
+                                    },
+                                    NocturneNavItem("Recherche", Icons.Rounded.Search, "nav_search", false) {
+                                        showGlobalSearchDialog = true
+                                    },
+                                    NocturneNavItem("Bibliothèque", Icons.Rounded.LibraryMusic, "nav_library", isLibraryRoot) {
+                                        navigateFromDrawer(LibraryRoute)
+                                    },
+                                    NocturneNavItem("File", Icons.AutoMirrored.Rounded.QueueMusic, "nav_queue", isQueueTab, queueSize) {
+                                        navigateFromDrawer(QueueRoute)
+                                    },
+                                    NocturneNavItem(
+                                        "Plus", Icons.Rounded.MoreHoriz, "nav_more",
+                                        !(isHome || isLibraryRoot || isQueueTab),
+                                        reviewCount
+                                    ) { showMoreSheet = true }
+                                )
+                            )
                         }
                     }
                 }
@@ -418,11 +344,26 @@ fun KotoNoteAppScaffold(
                             .fillMaxSize()
                             .widthIn(max = 840.dp)
                     ) {
+                        pageHeaderFor(currentDest)?.let { (title, subtitle) ->
+                            PageHeader(title = title, subtitle = subtitle)
+                        }
                         NavHost(
                             navController = navController,
-                            startDestination = LibraryRoute,
+                            startDestination = HomeRoute,
                             modifier = Modifier.weight(1f)
                         ) {
+                            composable<HomeRoute> {
+                                val allTracks by viewModel.allTracks.collectAsStateWithLifecycle()
+                                HomeScreen(
+                                    tracks = allTracks,
+                                    reviewCount = reviewCount,
+                                    onPlayTracks = viewModel::playTracksAndSyncQueue,
+                                    onOpenLibrary = { navigateFromDrawer(LibraryRoute) },
+                                    onOpenIdentify = { navigateFromDrawer(IdentificationRoute()) },
+                                    onOpenDiscover = { navigateFromDrawer(DiscoverRoute) }
+                                )
+                            }
+
                             composable<LibraryRoute> {
                                 val allTracks by viewModel.allTracks.collectAsStateWithLifecycle()
                                 val filteredTracks by viewModel.filteredTracks.collectAsStateWithLifecycle()
@@ -613,14 +554,13 @@ fun KotoNoteAppScaffold(
                             composable<PlayerRoute> {
                                 val favoriteTrackIds by viewModel.favoriteTrackIds.collectAsStateWithLifecycle()
                                 val persistedUiState by viewModel.persistedUiState.collectAsStateWithLifecycle()
+                                val playerQueueItems by viewModel.queueItems.collectAsStateWithLifecycle()
                                 PlayerScreen(
                                     playback = playback,
                                     progressFlow = viewModel.playbackProgressState,
                                     isFavorite = playback.currentTrack?.id in favoriteTrackIds,
                                     selectedTab = persistedUiState.playerSelectedTab,
                                     onSelectTab = viewModel::setPlayerSelectedTab,
-                                    lyricsAppearance = persistedUiState.lyricsAppearance,
-                                    onUpdateLyricsAppearance = viewModel::updateLyricsAppearance,
                                     onToggleFavorite = {
                                         playback.currentTrack?.id?.let(viewModel::toggleFavoriteTrack)
                                     },
@@ -647,6 +587,8 @@ fun KotoNoteAppScaffold(
                                     onImportSyncedLyrics = viewModel::requestImportLyrics,
                                     onEditLyricLine = viewModel::updateLyricLine,
                                     onDeleteLyricLine = viewModel::deleteLyricLine,
+                                    queueItems = playerQueueItems,
+                                    onPlayQueueAt = viewModel::playFromQueueIndex,
                                     onOpenArtist = viewModel::openArtistPage,
                                     onOpenWork = { workName, category ->
                                         if (category != null) {
@@ -677,26 +619,14 @@ fun KotoNoteAppScaffold(
                             }
 
                             composable<DuplicatesRoute> {
-                                val duplicateGroups by viewModel.duplicateGroups.collectAsStateWithLifecycle()
                                 val allProbableDuplicates by viewModel.allProbableEntityDuplicates.collectAsStateWithLifecycle()
                                 val isAnalyzingDuplicates by viewModel.isAnalyzingDuplicates.collectAsStateWithLifecycle()
-                                val persistedUiState by viewModel.persistedUiState.collectAsStateWithLifecycle()
                                 DuplicatesScreen(
-                                    groups = duplicateGroups,
                                     probableArtistDuplicates = allProbableDuplicates,
                                     isAnalyzing = isAnalyzingDuplicates,
-                                    currentPlayingTrackId = playback.currentTrack?.id,
-                                    isPlaying = playback.isPlaying,
-                                    onTogglePlayPreview = viewModel::togglePlayPreview,
                                     onAnalyze = viewModel::analyzeDuplicates,
-                                    onDeletePermanently = viewModel::deleteDuplicatesPermanently,
                                     onDismissProbableDuplicate = viewModel::dismissProbableDuplicate,
-                                    onMergeProbableDuplicate = viewModel::mergeProbableDuplicate,
-                                    onEditTrack = { track ->
-                                        navController.navigate(IdentificationRoute(trackId = track.id))
-                                    },
-                                    savedScrollPositions = persistedUiState.scrollPositions,
-                                    onSaveScroll = viewModel::saveScrollPosition
+                                    onMergeProbableDuplicate = viewModel::mergeProbableDuplicate
                                 )
                             }
 
@@ -720,6 +650,24 @@ fun KotoNoteAppScaffold(
                                     onRestoreExcludedTrack = viewModel::restoreExcludedTrack,
                                     savedScrollPositions = persistedUiState.scrollPositions,
                                     onSaveScroll = viewModel::saveScrollPosition
+                                )
+                            }
+
+                            composable<DiscoverRoute> {
+                                val allTracks by viewModel.allTracks.collectAsStateWithLifecycle()
+                                DiscoverScreen(
+                                    tracks = allTracks,
+                                    onPlayTracks = viewModel::playTracksAndSyncQueue
+                                )
+                            }
+
+                            composable<StorageRoute> {
+                                val allTracks by viewModel.allTracks.collectAsStateWithLifecycle()
+                                val excludedTracks by viewModel.excludedTracks.collectAsStateWithLifecycle()
+                                StorageScreen(
+                                    tracks = allTracks,
+                                    excludedTracks = excludedTracks,
+                                    onRestoreExcludedTrack = viewModel::restoreExcludedTrack
                                 )
                             }
 
@@ -749,10 +697,8 @@ fun KotoNoteAppScaffold(
                                 val maintenanceStatus by viewModel.maintenanceStatus.collectAsStateWithLifecycle()
                                 SettingsScreen(
                                     sleepConfig = sleepConfig,
-                                    lyricsAppearance = persistedUiState.lyricsAppearance,
                                     savedScrollPositions = persistedUiState.scrollPositions,
                                     onSaveScroll = viewModel::saveScrollPosition,
-                                    onUpdateLyricsAppearance = viewModel::updateLyricsAppearance,
                                     onSaveSleepSchedule = viewModel::updateSleepSchedule,
                                     onUpdatePreferences = viewModel::updatePreferences,
                                     onToggleLockScreenPlayer = viewModel::updateLockScreenPlayerEnabled,
@@ -764,7 +710,6 @@ fun KotoNoteAppScaffold(
                                     onOpenStatistics = {
                                         navController.navigate(StatisticsRoute) { launchSingleTop = true }
                                     },
-                                    onRefreshWidget = viewModel::refreshWidget,
                                     onResetListeningStats = viewModel::resetAllListeningStats,
                                     maintenanceStatus = maintenanceStatus,
                                     onUpdateMaintenanceGuards = viewModel::updateMaintenanceGuards,
@@ -774,6 +719,73 @@ fun KotoNoteAppScaffold(
                         }
                     }
                 }
+            }
+        }
+    }
+
+    if (showMoreSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showMoreSheet = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+        ) {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp)
+                    .padding(bottom = 24.dp)
+            ) {
+                Text(
+                    "Plus",
+                    fontFamily = com.example.ui.theme.SoraFontFamily,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                    fontSize = 24.sp,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                )
+                drawerItems.forEach { item ->
+                    MoreSheetRow(
+                        icon = item.icon,
+                        label = item.label,
+                        badge = when {
+                            item.route is IdentificationRoute && reviewCount > 0 -> reviewCount
+                            item.route is QueueRoute && queueSize > 0 -> queueSize
+                            else -> 0
+                        },
+                        selected = isRouteSelected(item.route),
+                        tag = item.tag,
+                        onClick = {
+                            showMoreSheet = false
+                            navigateFromDrawer(item.route)
+                        }
+                    )
+                }
+                HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+                MoreSheetRow(
+                    icon = Icons.Rounded.Archive,
+                    label = if (isExportingBackup) "Export en cours..." else "Exporter (.zip)",
+                    badge = 0,
+                    selected = false,
+                    tag = "drawer_export_zip",
+                    onClick = {
+                        if (!isExportingBackup) {
+                            showMoreSheet = false
+                            onExportAllToZip()
+                        }
+                    }
+                )
+                MoreSheetRow(
+                    icon = Icons.Rounded.Restore,
+                    label = if (isImportingBackup) "Restauration en cours..." else "Importer / Restaurer (.zip)",
+                    badge = 0,
+                    selected = false,
+                    tag = "drawer_import_zip",
+                    onClick = {
+                        if (!isImportingBackup) {
+                            showMoreSheet = false
+                            showConfirmImportZipDialog = true
+                        }
+                    }
+                )
             }
         }
     }
@@ -834,6 +846,60 @@ fun KotoNoteAppScaffold(
             },
             onDismiss = { showGlobalSearchDialog = false }
         )
+    }
+}
+
+/** Titre + sous-titre de page (style Downtify) pour les écrans secondaires ; null = l'écran gère son propre en-tête. */
+private fun pageHeaderFor(dest: androidx.navigation.NavDestination?): Pair<String, String>? = when {
+    dest == null -> null
+    dest.hasRoute<QueueRoute>() -> "File d'attente" to "Ce qui sera lu ensuite."
+    dest.hasRoute<DuplicatesRoute>() -> "Doublons d'artistes" to "Des artistes qui semblent être les mêmes."
+    dest.hasRoute<StatisticsRoute>() -> "Statistiques" to "Ce que tu écoutes et ce que tu possèdes."
+    dest.hasRoute<DiscoverRoute>() -> "Découverte" to "Des morceaux proches de ce que tu écoutes."
+    dest.hasRoute<StorageRoute>() -> "Stockage & corbeille" to "Taille de la bibliothèque, répartition et corbeille."
+    dest.hasRoute<SourcesRoute>() -> "Sources et dossiers" to "Les dossiers analysés par l'app."
+    dest.hasRoute<SettingsRoute>() -> "Réglages" to "Apparence, veille et reconnaissance en arrière-plan."
+    else -> null
+}
+
+@Composable
+private fun MoreSheetRow(
+    icon: ImageVector,
+    label: String,
+    badge: Int,
+    selected: Boolean,
+    tag: String,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (selected) MaterialTheme.colorScheme.primaryContainer else androidx.compose.ui.graphics.Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 14.dp)
+            .testTag(tag),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            icon, null,
+            tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(22.dp)
+        )
+        Spacer(Modifier.width(16.dp))
+        Text(
+            label,
+            style = MaterialTheme.typography.titleMedium,
+            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f)
+        )
+        if (badge > 0) {
+            Badge(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary) {
+                Text(badge.toString())
+            }
+        }
+        Spacer(Modifier.width(6.dp))
+        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
     }
 }
 

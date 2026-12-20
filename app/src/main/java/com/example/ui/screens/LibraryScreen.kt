@@ -44,6 +44,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -145,7 +146,7 @@ fun LibraryScreen(
     onAssignTracksToWork: (List<AnimeTrackDraft>, String, WorkCategory) -> Unit,
     onRemoveTrackFromWork: (TrackEntity) -> Unit,
     onAssignTracksToArtist: (List<TrackEntity>, String) -> Unit,
-    onRemoveTrackFromArtist: (TrackEntity) -> Unit,
+    onRemoveTrackFromArtist: (TrackEntity, String) -> Unit,
     onFetchAnimeSongSuggestions: suspend (String) -> Set<String>,
     onDismissProbableDuplicate: (ProbableEntityDuplicate) -> Unit,
     onMergeProbableDuplicate: (ProbableEntityDuplicate) -> Unit,
@@ -351,8 +352,15 @@ fun LibraryScreen(
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
+        val libStatsLine = remember(allLibraryTracks) {
+            val artists = allLibraryTracks.map { it.artist.trim().lowercase() }.filter { it.isNotEmpty() }.distinct().size
+            val bytes = allLibraryTracks.sumOf { it.sizeBytes }
+            "${allLibraryTracks.size} morceaux · $artists artistes · ${com.example.domain.discover.DiscoverEngine.formatBytes(bytes)}"
+        }
+        com.example.ui.components.PageHeader(title = "Bibliothèque", subtitle = libStatsLine)
         OneUiCategoryTabs(
             tabs = listOf("Morceaux", "Playlists", "Dossiers"),
+            counts = listOf(allLibraryTracks.size, personalPlaylists.size + animeGroups.size + seriesGroups.size + filmGroups.size + artistGroups.size, null),
             selectedIndex = activeTab,
             onSelect = { idx ->
                 updateActiveTab(idx)
@@ -709,11 +717,12 @@ fun LibraryScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Surface(
-                                color = MaterialTheme.colorScheme.surfaceVariant,
-                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                shape = RoundedCornerShape(12.dp),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(42.dp)
+                                    .height(46.dp)
                             ) {
                                 Row(
                                     modifier = Modifier
@@ -731,7 +740,7 @@ fun LibraryScreen(
                                     Box(modifier = Modifier.weight(1f)) {
                                         if (searchQuery.isEmpty()) {
                                             Text(
-                                                text = "Rechercher titre, artiste, animé…",
+                                                text = "Filtrer la bibliothèque…",
                                                 style = MaterialTheme.typography.bodyMedium,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 maxLines = 1,
@@ -784,25 +793,43 @@ fun LibraryScreen(
                                 currentOption = trackSortOption,
                                 prefixText = "${sortedTracks.size} titres",
                                 onSelectOption = ::updateTrackSortOption,
-                                testTag = "library_sort_btn"
+                                testTag = "library_sort_btn",
+                                modifier = Modifier.weight(1f)
                             )
-                            Spacer(Modifier.weight(1f))
                             if (sortedTracks.isNotEmpty()) {
-                                TextButton(
-                                    onClick = { onPlayFromIndex(sortedTracks, 0) },
-                                    modifier = Modifier.testTag("library_play_all_btn")
-                                ) {
-                                    Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(18.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("Tout lire")
-                                }
                                 TextButton(
                                     onClick = { onAddMultipleToQueue(sortedTracks) },
                                     modifier = Modifier.testTag("library_queue_all_btn")
                                 ) {
                                     Icon(Icons.AutoMirrored.Rounded.QueueMusic, null, modifier = Modifier.size(18.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text("En file")
+                                    Text("En file", maxLines = 1, softWrap = false)
+                                }
+                            }
+                        }
+                        if (sortedTracks.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Button(
+                                    onClick = { onPlayFromIndex(sortedTracks, 0) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.weight(1f).height(48.dp).testTag("library_play_all_btn")
+                                ) {
+                                    Icon(Icons.Rounded.PlayArrow, null, modifier = Modifier.size(20.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Tout lire", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                                }
+                                androidx.compose.material3.OutlinedButton(
+                                    onClick = { onPlayFromIndex(sortedTracks.shuffled(), 0) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                    modifier = Modifier.weight(1f).height(48.dp).testTag("library_shuffle_btn")
+                                ) {
+                                    Icon(Icons.Rounded.Shuffle, null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Aléatoire", fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
                                 }
                             }
                         }

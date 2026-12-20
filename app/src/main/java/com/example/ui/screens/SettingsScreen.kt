@@ -46,24 +46,25 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.unit.dp
-import com.example.domain.model.LyricsAppearanceConfig
 import com.example.domain.model.MaintenanceStatusSnapshot
 import com.example.domain.model.RecognitionMode
 import com.example.domain.model.ScrollPositionState
 import com.example.domain.model.SleepScheduleConfig
-import com.example.ui.components.LyricsAppearanceEditor
 import com.example.ui.components.rememberPersistedLazyListState
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     sleepConfig: SleepScheduleConfig,
-    lyricsAppearance: LyricsAppearanceConfig = LyricsAppearanceConfig(),
     savedScrollPositions: Map<String, ScrollPositionState> = emptyMap(),
     onSaveScroll: (String, Int, Int) -> Unit = { _, _, _ -> },
-    onUpdateLyricsAppearance: (LyricsAppearanceConfig) -> Unit = {},
     onSaveSleepSchedule: (
         enabled: Boolean,
         startHour: Int,
@@ -77,7 +78,6 @@ fun SettingsScreen(
     onToggleLockScreenPlayer: (Boolean) -> Unit,
     onPreviewLockScreenPlayer: () -> Unit,
     onOpenStatistics: () -> Unit = {},
-    onRefreshWidget: () -> Unit = {},
     onResetListeningStats: () -> Unit = {},
     maintenanceStatus: MaintenanceStatusSnapshot = MaintenanceStatusSnapshot(),
     onUpdateMaintenanceGuards: (respectThermalGuard: Boolean, minBatteryPercent: Int) -> Unit = { _, _ -> },
@@ -110,37 +110,8 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp),
             modifier = Modifier.testTag("settings_lazy_column")
         ) {
-            // Karaoke Lyrics Typography & Style Customization
-            item {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    shape = RoundedCornerShape(20.dp)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.Lyrics, null, tint = MaterialTheme.colorScheme.primary)
-                            Spacer(Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Apparence des paroles karaoké", style = MaterialTheme.typography.titleLarge)
-                                Text(
-                                    "Police, taille, style de surbrillance et alignement conservés automatiquement.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                        LyricsAppearanceEditor(
-                            config = lyricsAppearance,
-                            onUpdate = onUpdateLyricsAppearance,
-                            showLivePreview = true,
-                            testTagPrefix = "settings_lyrics"
-                        )
-                    }
-                }
-            }
+            // Apparence : thèmes Nocturne (sombre / gris / clair)
+            item { AppearanceCard() }
 
             // Lock-Screen Player Card
             item {
@@ -161,7 +132,7 @@ fun SettingsScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("Lecteur sur écran verrouillé", style = MaterialTheme.typography.titleLarge)
                                 Text(
-                                    "Affiche l'écran de lecture dédié avec pochette, contrôles, file, favoris et paroles lorsque l'écran s'éteint pendant la musique.",
+                                    "Écran de lecture dédié quand l'écran s'éteint pendant la musique.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -172,12 +143,11 @@ fun SettingsScreen(
                                 modifier = Modifier.testTag("lockscreen_player_switch")
                             )
                         }
-                        OutlinedButton(
+                        TextButton(
                             onClick = onPreviewLockScreenPlayer,
-                            shape = RoundedCornerShape(999.dp),
                             modifier = Modifier.testTag("lockscreen_preview_btn")
                         ) {
-                            Text("Aperçu de l'écran verrouillé")
+                            Text("Voir l'aperçu")
                         }
                     }
                 }
@@ -291,6 +261,8 @@ fun SettingsScreen(
                             )
                         }
 
+                        BatteryExemptionRow()
+
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
                             shape = RoundedCornerShape(12.dp),
@@ -393,7 +365,7 @@ fun SettingsScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text("Widget d'accueil & Statistiques", style = MaterialTheme.typography.titleLarge)
                                 Text(
-                                    "Ajoutez le widget KotoNote depuis l'écran d'accueil Android. Les statistiques d'écoute sont incluses dans vos sauvegardes ZIP.",
+                                    "Le widget se synchronise automatiquement. Ajoutez-le depuis l'écran d'accueil Android.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -414,23 +386,11 @@ fun SettingsScreen(
                                 Spacer(Modifier.width(6.dp))
                                 Text("Statistiques")
                             }
-                            OutlinedButton(
-                                onClick = onRefreshWidget,
-                                shape = RoundedCornerShape(999.dp),
-                                modifier = Modifier.testTag("settings_refresh_widget_btn")
-                            ) {
-                                Icon(Icons.Rounded.Refresh, null)
-                                Spacer(Modifier.width(6.dp))
-                                Text("Actualiser widget")
-                            }
                         }
-                        OutlinedButton(
+                        TextButton(
                             onClick = { confirmResetStats = true },
-                            shape = RoundedCornerShape(999.dp),
                             modifier = Modifier.testTag("settings_reset_stats_btn")
                         ) {
-                            Icon(Icons.Rounded.DeleteSweep, null, tint = MaterialTheme.colorScheme.error)
-                            Spacer(Modifier.width(6.dp))
                             Text("Réinitialiser les statistiques", color = MaterialTheme.colorScheme.error)
                         }
                     }
@@ -529,6 +489,99 @@ private fun TimeSelectTile(
             Column {
                 Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(timeText, style = MaterialTheme.typography.titleLarge)
+            }
+        }
+    }
+}
+
+
+/**
+ * Exclusion de l'optimisation de batterie : sans elle, Android (et surtout One UI de Samsung) met l'app « en veille »
+ * et coupe la recherche en arrière-plan, même après un redémarrage ou une fermeture de l'app.
+ */
+@Composable
+private fun BatteryExemptionRow() {
+    val context = LocalContext.current
+    val pm = remember { context.getSystemService(android.content.Context.POWER_SERVICE) as? android.os.PowerManager }
+    var exempt by remember { mutableStateOf(pm?.isIgnoringBatteryOptimizations(context.packageName) == true) }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                exempt = pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.fillMaxWidth().testTag("battery_exemption_row")
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Recherche en arrière-plan fiable", style = MaterialTheme.typography.bodyLarge)
+            Text(
+                if (exempt) {
+                    "Autorisé : KotoNote n'est plus mis en veille par la batterie. Sur Samsung, vérifie aussi " +
+                        "Paramètres › Batterie › Limites d'utilisation en arrière-plan › Applis jamais en veille."
+                } else {
+                    "KotoNote peut être mis en veille par Android et la recherche s'arrêter. Autorise-le pour " +
+                        "qu'elle continue après une fermeture de l'app ou un redémarrage."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            if (!exempt) {
+                Button(
+                    onClick = {
+                        val direct = android.content.Intent(
+                            android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                            android.net.Uri.parse("package:${context.packageName}")
+                        )
+                        runCatching { context.startActivity(direct) }.onFailure {
+                            runCatching {
+                                context.startActivity(
+                                    android.content.Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                                )
+                            }
+                        }
+                    },
+                    shape = RoundedCornerShape(999.dp),
+                    modifier = Modifier.testTag("battery_exemption_btn")
+                ) { Text("Autoriser en arrière-plan") }
+            }
+        }
+    }
+}
+
+
+/** Choix du thème, comme Downtify : sombre, gris (longues sessions) ou clair. S'applique immédiatement. */
+@Composable
+private fun AppearanceCard() {
+    val context = LocalContext.current
+    val current = com.example.ui.theme.ThemeState.mode
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        shape = RoundedCornerShape(20.dp),
+        modifier = Modifier.testTag("settings_appearance_card")
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Apparence", style = MaterialTheme.typography.titleLarge)
+            Text(
+                "Sombre pour l'OLED, gris pour les longues sessions, clair en plein jour.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                com.example.ui.theme.KotoThemeMode.entries.forEach { mode ->
+                    FilterChip(
+                        selected = mode == current,
+                        onClick = { com.example.ui.theme.ThemeState.set(context, mode) },
+                        label = { Text(mode.label) },
+                        modifier = Modifier.testTag("theme_chip_${mode.name.lowercase()}")
+                    )
+                }
             }
         }
     }
