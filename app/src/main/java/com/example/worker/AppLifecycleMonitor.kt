@@ -3,7 +3,6 @@ package com.example.worker
 import android.app.Activity
 import android.app.Application
 import android.os.Bundle
-import com.example.ui.screens.LockScreenPlayerActivity
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -68,8 +67,6 @@ class AppLifecycleMonitor : Application.ActivityLifecycleCallbacks {
     override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
 
     override fun onActivityStarted(activity: Activity) {
-        // L'écran verrouillé du lecteur n'est pas une « utilisation » : il ne doit pas bloquer la maintenance.
-        if (activity is LockScreenPlayerActivity) return
         val count = startedCount.incrementAndGet()
         if (count > 0) {
             updateState(true)
@@ -83,7 +80,6 @@ class AppLifecycleMonitor : Application.ActivityLifecycleCallbacks {
     override fun onActivityPaused(activity: Activity) = Unit
 
     override fun onActivityStopped(activity: Activity) {
-        if (activity is LockScreenPlayerActivity) return
         val count = startedCount.decrementAndGet().coerceAtLeast(0)
         if (count == 0) {
             updateState(false)

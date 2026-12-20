@@ -23,7 +23,6 @@ import androidx.media3.session.SessionResult
 import com.example.KotoNoteApp
 import com.example.MainActivity
 import com.example.R
-import com.example.ui.screens.LockScreenPlayerActivity
 import com.example.widget.WidgetSyncManager
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
@@ -45,27 +44,6 @@ class PlaybackService : MediaSessionService() {
 
     private var mediaSession: MediaSession? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-
-    @Volatile
-    private var lockScreenPlayerEnabled: Boolean = true
-
-    private var screenOffReceiverRegistered = false
-    private val screenOffReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action != Intent.ACTION_SCREEN_OFF) return
-            val player = mediaSession?.player ?: return
-            if (lockScreenPlayerEnabled && player.isPlaying && player.mediaItemCount > 0) {
-                val lockIntent = Intent(this@PlaybackService, LockScreenPlayerActivity::class.java).apply {
-                    addFlags(
-                        Intent.FLAG_ACTIVITY_NEW_TASK or
-                            Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                            Intent.FLAG_ACTIVITY_NO_USER_ACTION
-                    )
-                }
-                runCatching { startActivity(lockIntent) }
-            }
-        }
-    }
 
     @OptIn(UnstableApi::class)
     override fun onCreate() {
@@ -194,27 +172,6 @@ class PlaybackService : MediaSessionService() {
                 }
             }
         })
-
-        runCatching {
-            val app = application as? KotoNoteApp
-            if (app != null) {
-                serviceScope.launch {
-                    app.sleepDataStore.configFlow.collect { cfg ->
-                        lockScreenPlayerEnabled = cfg.lockScreenPlayerEnabled
-                    }
-                }
-            }
-        }
-
-        runCatching {
-            ContextCompat.registerReceiver(
-                this,
-                screenOffReceiver,
-                IntentFilter(Intent.ACTION_SCREEN_OFF),
-                ContextCompat.RECEIVER_NOT_EXPORTED
-            )
-            screenOffReceiverRegistered = true
-        }
     }
 
     @OptIn(UnstableApi::class)
@@ -306,10 +263,6 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
-        if (screenOffReceiverRegistered) {
-            runCatching { unregisterReceiver(screenOffReceiver) }
-            screenOffReceiverRegistered = false
-        }
         serviceScope.cancel()
         EqualizerEngine.release()
         mediaSession?.run {

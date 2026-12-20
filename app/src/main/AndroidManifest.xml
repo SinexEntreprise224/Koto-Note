@@ -37,14 +37,6 @@
             </intent-filter>
         </activity>
 
-        <activity
-            android:name=".ui.screens.LockScreenPlayerActivity"
-            android:exported="false"
-            android:excludeFromRecents="true"
-            android:launchMode="singleTop"
-            android:showWhenLocked="true"
-            android:theme="@style/Theme.KotoNote" />
-
         <service
             android:name=".player.PlaybackService"
             android:exported="true"

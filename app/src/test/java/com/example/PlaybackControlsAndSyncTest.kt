@@ -21,7 +21,6 @@ import com.example.player.PlaybackProgressState
 import com.example.player.PlaybackService
 import com.example.player.PlaybackUiState
 import com.example.ui.components.MiniPlayerBar
-import com.example.ui.screens.LockScreenPlayerContent
 import com.example.ui.screens.PlayerScreen
 import com.example.widget.WidgetSyncManager
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -113,65 +112,6 @@ class PlaybackControlsAndSyncTest {
 
         composeRule.onNodeWithTag("player_shuffle_btn").performClick()
         composeRule.onNodeWithTag("player_repeat_btn").performClick()
-
-        assertEquals(1, back10Clicks)
-        assertEquals(1, forward10Clicks)
-        assertEquals(1, shuffleClicks)
-        assertEquals(1, repeatClicks)
-    }
-
-    @Test
-    fun `lock screen player displays repeat mode and compact 10s seek icons alongside shuffle`() {
-        var back10Clicks = 0
-        var forward10Clicks = 0
-        var shuffleClicks = 0
-        var repeatClicks = 0
-        val track = sampleTrack()
-
-        composeRule.setContent {
-            MaterialTheme {
-                LockScreenPlayerContent(
-                    playbackState = PlaybackUiState(
-                        currentTrack = track,
-                        isPlaying = true,
-                        positionMs = 30_000L,
-                        durationMs = 240_000L,
-                        shuffleEnabled = false,
-                        repeatMode = Player.REPEAT_MODE_ALL
-                    ),
-                    queueTracks = listOf(track),
-                    isFavorite = false,
-                    onOpenApp = {},
-                    onToggleShuffle = { shuffleClicks++ },
-                    onCycleRepeat = { repeatClicks++ },
-                    onTogglePlayPause = {},
-                    onSkipPrevious = {},
-                    onSkipNext = {},
-                    onSeekBack10s = { back10Clicks++ },
-                    onSeekForward10s = { forward10Clicks++ },
-                    onToggleFavorite = {},
-                    onPlayQueueIndex = {}
-                )
-            }
-        }
-
-        composeRule.onNodeWithText("- 10 secondes").assertDoesNotExist()
-        composeRule.onNodeWithText("+ 10 secondes").assertDoesNotExist()
-        composeRule.onNodeWithContentDescription("Reculer de 10 secondes").assertIsDisplayed()
-        composeRule.onNodeWithContentDescription("Avancer de 10 secondes").assertIsDisplayed()
-        composeRule.onNodeWithTag("lockscreen_seek_slider").assertIsDisplayed()
-
-        val prevTop = composeRule.onNodeWithTag("lockscreen_prev_btn").getUnclippedBoundsInRoot().top.value
-        val back10Top = composeRule.onNodeWithTag("lockscreen_seek_back_10s_btn").getUnclippedBoundsInRoot().top.value
-        val forward10Top = composeRule.onNodeWithTag("lockscreen_seek_forward_10s_btn").getUnclippedBoundsInRoot().top.value
-        val nextTop = composeRule.onNodeWithTag("lockscreen_next_btn").getUnclippedBoundsInRoot().top.value
-        assertTrue(abs(prevTop - back10Top) < 6f)
-        assertTrue(abs(nextTop - forward10Top) < 6f)
-
-        composeRule.onNodeWithTag("lockscreen_seek_back_10s_btn").performClick()
-        composeRule.onNodeWithTag("lockscreen_seek_forward_10s_btn").performClick()
-        composeRule.onNodeWithTag("lockscreen_shuffle_btn").performClick()
-        composeRule.onNodeWithTag("lockscreen_repeat_btn").performClick()
 
         assertEquals(1, back10Clicks)
         assertEquals(1, forward10Clicks)
