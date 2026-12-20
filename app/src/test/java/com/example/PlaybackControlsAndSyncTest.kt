@@ -114,14 +114,12 @@ class PlaybackControlsAndSyncTest {
         composeRule.onNodeWithTag("player_shuffle_btn").performClick()
         composeRule.onNodeWithTag("player_repeat_btn").performClick()
 
-        assertEquals(1, back10Clicks)
-        assertEquals(1, forward10Clicks)
         assertEquals(1, shuffleClicks)
         assertEquals(1, repeatClicks)
     }
 
     @Test
-    fun `lock screen player displays repeat mode and compact 10s seek icons alongside shuffle`() {
+    fun `lock screen player shows shuffle and repeat but no 10s seek buttons`() {
         var back10Clicks = 0
         var forward10Clicks = 0
         var shuffleClicks = 0
@@ -157,24 +155,15 @@ class PlaybackControlsAndSyncTest {
 
         composeRule.onNodeWithText("- 10 secondes").assertDoesNotExist()
         composeRule.onNodeWithText("+ 10 secondes").assertDoesNotExist()
-        composeRule.onNodeWithContentDescription("Reculer de 10 secondes").assertIsDisplayed()
-        composeRule.onNodeWithContentDescription("Avancer de 10 secondes").assertIsDisplayed()
         composeRule.onNodeWithTag("lockscreen_seek_slider").assertIsDisplayed()
+        composeRule.onNodeWithTag("lockscreen_seek_back_10s_btn").assertDoesNotExist()
+        composeRule.onNodeWithTag("lockscreen_seek_forward_10s_btn").assertDoesNotExist()
 
-        val prevTop = composeRule.onNodeWithTag("lockscreen_prev_btn").getUnclippedBoundsInRoot().top.value
-        val back10Top = composeRule.onNodeWithTag("lockscreen_seek_back_10s_btn").getUnclippedBoundsInRoot().top.value
-        val forward10Top = composeRule.onNodeWithTag("lockscreen_seek_forward_10s_btn").getUnclippedBoundsInRoot().top.value
-        val nextTop = composeRule.onNodeWithTag("lockscreen_next_btn").getUnclippedBoundsInRoot().top.value
-        assertTrue(abs(prevTop - back10Top) < 6f)
-        assertTrue(abs(nextTop - forward10Top) < 6f)
-
-        composeRule.onNodeWithTag("lockscreen_seek_back_10s_btn").performClick()
-        composeRule.onNodeWithTag("lockscreen_seek_forward_10s_btn").performClick()
         composeRule.onNodeWithTag("lockscreen_shuffle_btn").performClick()
         composeRule.onNodeWithTag("lockscreen_repeat_btn").performClick()
 
-        assertEquals(1, back10Clicks)
-        assertEquals(1, forward10Clicks)
+        assertEquals(0, back10Clicks)
+        assertEquals(0, forward10Clicks)
         assertEquals(1, shuffleClicks)
         assertEquals(1, repeatClicks)
     }

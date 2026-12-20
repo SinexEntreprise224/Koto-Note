@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.draw.alpha
@@ -282,30 +284,39 @@ fun LockScreenPlayerContent(
                     .fillMaxWidth(),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(0.76f)
-                        .widthIn(max = 260.dp)
-                        .aspectRatio(1f)
-                        .clip(RoundedCornerShape(28.dp))
-                        .background(Color(0xFF26272C)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (artRequest != null && !imageFailed) {
-                        AsyncImage(
-                            model = artRequest,
-                            contentDescription = track?.title ?: "Pochette",
-                            contentScale = ContentScale.Crop,
-                            onError = { imageFailed = true },
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Rounded.MusicNote,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(112.dp)
-                        )
+                if (track != null) {
+                    com.example.ui.components.VinylTurntableArtwork(
+                        track = track,
+                        isPlaying = playbackState.isPlaying,
+                        playbackSpeed = playbackState.playbackSpeed,
+                        size = 290.dp
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(0.76f)
+                            .widthIn(max = 260.dp)
+                            .aspectRatio(1f)
+                            .clip(RoundedCornerShape(28.dp))
+                            .background(Color(0xFF26272C)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (artRequest != null && !imageFailed) {
+                            AsyncImage(
+                                model = artRequest,
+                                contentDescription = track?.title ?: "Pochette",
+                                contentScale = ContentScale.Crop,
+                                onError = { imageFailed = true },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.MusicNote,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(112.dp)
+                            )
+                        }
                     }
                 }
 
@@ -314,9 +325,11 @@ fun LockScreenPlayerContent(
                 Text(
                     text = track?.title ?: "Aucun morceau en lecture",
                     color = Color.White,
-                    fontSize = 24.sp,
+                    fontSize = 27.sp,
+                    lineHeight = 32.sp,
                     fontFamily = com.example.ui.theme.SoraFontFamily,
-                    fontWeight = FontWeight.Bold,
+                    fontWeight = FontWeight.ExtraBold,
+                    letterSpacing = (-0.4).sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center,
@@ -329,8 +342,9 @@ fun LockScreenPlayerContent(
                     text = track?.let { t ->
                         t.artist.ifBlank { t.animeTitle ?: t.ostWorkTitle ?: "Inconnu" }
                     } ?: "Anime Music",
-                    color = Color(0xFFB5B8BF),
-                    fontSize = 14.sp,
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.9f),
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center,
@@ -387,72 +401,31 @@ fun LockScreenPlayerContent(
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.SpaceEvenly,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(
+                    LockTransportButton(
+                        icon = Icons.Rounded.SkipPrevious,
+                        description = "Précédent",
                         onClick = onSkipPrevious,
+                        diameter = 56.dp,
                         modifier = Modifier.testTag("lockscreen_prev_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.SkipPrevious,
-                            contentDescription = "Précédent",
-                            tint = Color.White,
-                            modifier = Modifier.size(30.dp)
-                        )
-                    }
-
-                    IconButton(
-                        onClick = onSeekBack10s,
-                        modifier = Modifier.testTag("lockscreen_seek_back_10s_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Replay10,
-                            contentDescription = "Reculer de 10 secondes",
-                            tint = Color.White,
-                            modifier = Modifier.size(26.dp)
-                        )
-                    }
-
-                    IconButton(
+                    )
+                    LockTransportButton(
+                        icon = if (playbackState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        description = if (playbackState.isPlaying) "Pause" else "Lire",
                         onClick = onTogglePlayPause,
-                        modifier = Modifier
-                            .size(64.dp)
-                            .clip(CircleShape)
-                            .background(Color.White)
-                            .testTag("lockscreen_play_pause_btn")
-                    ) {
-                        Icon(
-                            imageVector = if (playbackState.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = if (playbackState.isPlaying) "Pause" else "Lire",
-                            tint = Color(0xFF0B0C0E),
-                            modifier = Modifier.size(36.dp)
-                        )
-                    }
-
-                    IconButton(
-                        onClick = onSeekForward10s,
-                        modifier = Modifier.testTag("lockscreen_seek_forward_10s_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Forward10,
-                            contentDescription = "Avancer de 10 secondes",
-                            tint = Color.White,
-                            modifier = Modifier.size(26.dp)
-                        )
-                    }
-
-                    IconButton(
+                        diameter = 76.dp,
+                        filled = true,
+                        modifier = Modifier.testTag("lockscreen_play_pause_btn")
+                    )
+                    LockTransportButton(
+                        icon = Icons.Rounded.SkipNext,
+                        description = "Suivant",
                         onClick = onSkipNext,
+                        diameter = 56.dp,
                         modifier = Modifier.testTag("lockscreen_next_btn")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.SkipNext,
-                            contentDescription = "Suivant",
-                            tint = Color.White,
-                            modifier = Modifier.size(30.dp)
-                        )
-                    }
+                    )
                 }
 
                 Row(
@@ -683,5 +656,41 @@ fun LockScreenPlayerContent(
                 Spacer(Modifier.height(12.dp))
             }
         }
+    }
+}
+
+
+/** Bouton de transport rond : verre translucide (précédent/suivant) ou plein accent (lecture), léger effet d'appui. */
+@Composable
+private fun LockTransportButton(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    description: String,
+    onClick: () -> Unit,
+    diameter: androidx.compose.ui.unit.Dp,
+    modifier: Modifier = Modifier,
+    filled: Boolean = false
+) {
+    val interaction = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by androidx.compose.animation.core.animateFloatAsState(
+        if (pressed) 0.92f else 1f, androidx.compose.animation.core.tween(90), label = "lockBtnScale"
+    )
+    val accent = MaterialTheme.colorScheme.primary
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .size(diameter)
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .clip(CircleShape)
+            .background(if (filled) accent else Color.White.copy(alpha = 0.10f))
+            .border(1.dp, if (filled) Color.Transparent else Color.White.copy(alpha = 0.18f), CircleShape)
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = description,
+            tint = if (filled) MaterialTheme.colorScheme.onPrimary else Color.White,
+            modifier = Modifier.size(if (filled) 42.dp else 28.dp)
+        )
     }
 }
