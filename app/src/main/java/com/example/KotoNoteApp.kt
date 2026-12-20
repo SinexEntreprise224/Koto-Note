@@ -127,7 +127,9 @@ class KotoNoteApp : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
+        com.example.data.remote.NetworkModule.init(cacheDir)
         registerActivityLifecycleCallbacks(lifecycleMonitor)
+        com.example.worker.MaintenanceTriggerReceiver.register(this)
         lifecycleMonitor.registerOnEnterForeground {
             maintenanceCoordinator.suspendImmediatelyForForeground()
         }

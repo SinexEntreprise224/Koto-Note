@@ -3,15 +3,13 @@ package com.example.worker
 import android.content.Context
 import android.net.Uri
 import com.example.data.KotoNoteRepository
-import com.example.data.duplicates.DuplicateAnalyzer
 import com.example.data.local.AnalysisLogEntity
 import com.example.data.local.KotoNoteDao
 import com.example.data.local.MaintenanceCheckpointEntity
+import com.example.data.local.TrackEntity
 import com.example.data.local.computeCompleteness
 import com.example.domain.model.CatalogOwnerType
 import com.example.domain.model.ConfidenceStatus
-import com.example.domain.model.DuplicateCategory
-import com.example.domain.model.DuplicateGroup
 import com.example.domain.model.MaintenancePhase
 import com.example.domain.model.MaintenanceStatusSnapshot
 import com.example.domain.model.MetadataWriteStatus
@@ -23,6 +21,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -38,15 +38,6 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
-
-@Serializable
-data class CachedDuplicateGroupDto(
-    val id: String,
-    val categoryName: String,
-    val title: String,
-    val subtitle: String,
-    val trackIds: List<Long>
-)
 
 @Serializable
 data class CachedProbableDuplicateDto(
@@ -71,10 +62,21 @@ data class MaintenanceCycleOutcome(
 
 private class MaintenanceSuspendedException(val reason: String) : CancellationException(reason)
 
+private const val RECOGNITION_PARALLELISM = 3
+
+/** Un morceau déjà tenté n'est pas re-sollicité avant ce délai : sinon les irrécupérables bloquent la file. */
+private const val RECOGNITION_RETRY_COOLDOWN_MS = 6L * 3600L * 1000L
+
+private fun TrackEntity.needsRecognition(now: Long): Boolean =
+    !com.example.data.recognition.FilenameCanonicalizer.isMarkedNonMusic(researchAttempts) &&
+        (!computeCompleteness().isComplete || lastAnalyzedAt == 0L) &&
+        (lastAnalyzedAt == 0L || now - lastAnalyzedAt > RECOGNITION_RETRY_COOLDOWN_MS)
+
 /**
  * Coordinates heavy automatic background maintenance inside the configured nocturnal window
  * with strict foreground preemption, checkpoint persistence, and small resumable batches.
  */
+
 class MaintenanceCoordinator(
     private val context: Context,
     private val dao: KotoNoteDao,
@@ -148,48 +150,6 @@ class MaintenanceCoordinator(
             runCatching { dao.upsertMaintenanceCheckpoint(updatedCp) }
             refreshStatusSnapshot()
         }
-    }
-
-    fun observeCachedDuplicateGroups(): Flow<List<DuplicateGroup>> =
-        dao.observeMaintenanceCheckpoint().map { cp ->
-            val rawJson = cp?.cachedDuplicatesJson.orEmpty()
-            if (rawJson.isBlank()) return@map emptyList()
-            val dtos = runCatching { jsonCodec.decodeFromString<List<CachedDuplicateGroupDto>>(rawJson) }
-                .getOrNull().orEmpty()
-            if (dtos.isEmpty()) return@map emptyList()
-            val tracksById = dao.getAllActiveTracksOnce().associateBy { it.id }
-            dtos.mapNotNull { dto ->
-                val cat = runCatching { DuplicateCategory.valueOf(dto.categoryName) }.getOrNull()
-                    ?: return@mapNotNull null
-                val tracks = dto.trackIds.mapNotNull { tracksById[it] }
-                if (tracks.size < 2) null else DuplicateGroup(
-                    id = dto.id,
-                    category = cat,
-                    title = dto.title,
-                    subtitle = dto.subtitle,
-                    tracks = tracks
-                )
-            }
-        }
-
-    suspend fun saveCachedDuplicateGroups(groups: List<DuplicateGroup>) {
-        val dtos = groups.map { g ->
-            CachedDuplicateGroupDto(
-                id = g.id,
-                categoryName = g.category.name,
-                title = g.title,
-                subtitle = g.subtitle,
-                trackIds = g.tracks.map { it.id }
-            )
-        }
-        val encoded = runCatching { jsonCodec.encodeToString(dtos) }.getOrDefault("[]")
-        val existing = dao.getMaintenanceCheckpointOnce() ?: MaintenanceCheckpointEntity()
-        dao.upsertMaintenanceCheckpoint(
-            existing.copy(
-                cachedDuplicatesJson = encoded,
-                lastUpdatedAt = System.currentTimeMillis()
-            )
-        )
     }
 
     fun observeCachedProbableDuplicates(): Flow<List<ProbableEntityDuplicate>> =
@@ -360,57 +320,13 @@ class MaintenanceCoordinator(
                     )
                     phase = MaintenancePhase.DUPLICATES_AND_FINGERPRINTS
                     cursor = 0L
-                    persistCheckpoint(phase, cursor, 0, processed, "Préparation de l'analyse des doublons…")
+                    persistCheckpoint(phase, cursor, 0, processed, "Recherche des doublons d'artistes…")
                 }
 
-                // Phase 2: Full SHA-256 on same-size groups + Duplicate cache
+                // Phase 2: doublons d'artistes uniquement (plus d'empreintes SHA-256 de fichiers)
                 if (phase == MaintenancePhase.DUPLICATES_AND_FINGERPRINTS) {
                     ensureAllowed(needNetwork = false)
-                    val activeTracks = dao.getAllActiveTracksOnce().sortedBy { it.id }
-                    val sameSizeCandidates = activeTracks
-                        .filter { it.sizeBytes > 0L && it.fullHash.isBlank() && it.id > cursor }
-                        .groupBy { it.sizeBytes }
-                        .values
-                        .filter { it.size > 1 }
-                        .flatten()
-                        .sortedBy { it.id }
-
-                    for ((idx, track) in sameSizeCandidates.withIndex()) {
-                        ensureAllowed(needNetwork = false)
-                        val hash = repository.scanner.computeFullSha256(Uri.parse(track.contentUri))
-                        if (!hash.isNullOrBlank()) {
-                            dao.updateTrack(track.copy(fullHash = hash))
-                        }
-                        cursor = track.id
-                        processed++
-                        if ((idx + 1) % 5 == 0 || idx == sameSizeCandidates.lastIndex) {
-                            persistCheckpoint(
-                                phase,
-                                cursor,
-                                sameSizeCandidates.size,
-                                processed,
-                                "Empreintes binaires (${idx + 1}/${sameSizeCandidates.size})…"
-                            )
-                        }
-                        delay(40L)
-                    }
-
-                    ensureAllowed(needNetwork = false)
-                    val refreshed = dao.getAllActiveTracksOnce()
-                    val groups = DuplicateAnalyzer.analyze(refreshed) { uriStr ->
-                        ensureAllowed(needNetwork = false)
-                        repository.scanner.computeFullSha256(Uri.parse(uriStr))
-                    }
-                    val dtos = groups.map { g ->
-                        CachedDuplicateGroupDto(
-                            id = g.id,
-                            categoryName = g.category.name,
-                            title = g.title,
-                            subtitle = g.subtitle,
-                            trackIds = g.tracks.map { it.id }
-                        )
-                    }
-                    cachedDupJson = runCatching { jsonCodec.encodeToString(dtos) }.getOrDefault("[]")
+                    cachedDupJson = "[]"
                     val probableList = runCatching { repository.computeProbableEntityDuplicatesOnce() }
                         .getOrDefault(emptyList())
                     val probableDtos = probableList.map { item ->
@@ -433,7 +349,7 @@ class MaintenanceCoordinator(
                         cursor,
                         0,
                         processed,
-                        "Cache doublons actualisé (${groups.size} groupe(s))",
+                        "Doublons d'artistes actualisés (${probableList.size})",
                         dupJson = cachedDupJson,
                         probDupJson = cachedProbableDupJson
                     )
@@ -443,30 +359,40 @@ class MaintenanceCoordinator(
                 if (phase == MaintenancePhase.TRACK_RECOGNITION_AND_LYRICS) {
                     val networkEval = guard.evaluate(config, requireNetworkForStep = true)
                     if (networkEval.canRun) {
+                        val nowMs = System.currentTimeMillis()
                         val candidates = dao.getAllActiveTracksOnce()
-                            .filter { it.id > cursor && (!it.computeCompleteness().isComplete || it.lastAnalyzedAt == 0L) }
+                            .filter { it.id > cursor && it.needsRecognition(nowMs) }
                             .sortedBy { it.id }
                             .take(25)
 
-                        for ((idx, track) in candidates.withIndex()) {
+                        // Par groupes de 3 en parallèle : le limiteur par service (HostPolicyInterceptor)
+                        // protège les quotas ; le curseur n'avance qu'une fois le groupe entier enregistré.
+                        var done = 0
+                        for (chunk in candidates.chunked(RECOGNITION_PARALLELISM)) {
                             ensureAllowed(needNetwork = true)
-                            val updated = repository.recognitionEngine.identifyTrack(
-                                track = track,
-                                modeOverride = if (track.modeValidated) track.recognitionMode else null
-                            )
-                            dao.updateTrack(updated)
-                            cursor = track.id
-                            processed++
-                            if ((idx + 1) % 3 == 0 || idx == candidates.lastIndex) {
-                                persistCheckpoint(
-                                    phase,
-                                    cursor,
-                                    candidates.size,
-                                    processed,
-                                    "Identification V3 & paroles (${idx + 1}/${candidates.size})…"
-                                )
+                            val updatedChunk = kotlinx.coroutines.coroutineScope {
+                                chunk.map { track ->
+                                    async {
+                                        track to repository.recognitionEngine.identifyTrack(
+                                            track = track,
+                                            modeOverride = if (track.modeValidated) track.recognitionMode else null
+                                        )
+                                    }
+                                }.awaitAll()
                             }
-                            delay(350L)
+                            for ((track, updated) in updatedChunk) {
+                                dao.updateTrack(updated)
+                                cursor = track.id
+                                processed++
+                            }
+                            done += chunk.size
+                            persistCheckpoint(
+                                phase,
+                                cursor,
+                                candidates.size,
+                                processed,
+                                "Identification V3 & paroles ($done/${candidates.size})…"
+                            )
                         }
                     }
                     phase = MaintenancePhase.CATALOG_SYNC_AND_MATCH
@@ -519,7 +445,6 @@ class MaintenanceCoordinator(
                                 processed,
                                 "Catalogue ${ownerPair.second} ($cursor/${owners.size})…"
                             )
-                            delay(400L)
                         }
                     }
                     ensureAllowed(needNetwork = false)
@@ -554,7 +479,6 @@ class MaintenanceCoordinator(
                                 processed,
                                 "Illustration œuvre ${idx + 1}/${workSlice.size}…"
                             )
-                            delay(350L)
                         }
                         val artistSlice = incompleteArtists.take(10)
                         for ((idx, artist) in artistSlice.withIndex()) {
@@ -571,7 +495,6 @@ class MaintenanceCoordinator(
                                 processed,
                                 "Illustration artiste ${idx + 1}/${artistSlice.size}…"
                             )
-                            delay(350L)
                         }
                     }
                     phase = MaintenancePhase.CONSISTENCY_STATS_AND_TAGS
@@ -654,12 +577,10 @@ class MaintenanceCoordinator(
 
                 }
                 cycleJob.complete()
-                val canDoNetworkBatch = guard.evaluate(config, requireNetworkForStep = true).canRun
-                val hasMoreWork = if (canDoNetworkBatch && processed > 0) {
-                    val remainingIncompleteTracks = dao.getAllActiveTracksOnce()
-                        .any { !it.computeCompleteness().isComplete || it.lastAnalyzedAt == 0L }
-                    remainingIncompleteTracks
-                } else false
+                // Reste-t-il des morceaux à reconnaître ? Indépendant du réseau et du nombre traité :
+                // si le réseau manque, le planificateur réessaiera tant que la veille est active.
+                val nowAfter = System.currentTimeMillis()
+                val hasMoreWork = dao.getAllActiveTracksOnce().any { it.needsRecognition(nowAfter) }
                 MaintenanceCycleOutcome(
                     completed = true,
                     suspended = false,

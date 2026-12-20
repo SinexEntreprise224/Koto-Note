@@ -80,6 +80,19 @@ class DeviceMaintenanceGuard(
     private val lifecycleMonitor: AppLifecycleMonitor,
     private val stateProvider: DeviceStateProvider
 ) {
+    /**
+     * `true` si la veille est active (activée, dans la plage, app en arrière-plan) : un blocage
+     * éventuel (charge, batterie, chaleur, réseau) est alors passager et il faut réessayer, pas abandonner.
+     */
+    fun isInActiveWindowAndIdle(config: SleepScheduleConfig): Boolean {
+        if (!config.enabled || lifecycleMonitor.isForegroundNow()) return false
+        val snap = stateProvider.captureSnapshot()
+        return SleepWindowCalculator.isWithinSleepWindow(
+            snap.currentHour, snap.currentMinute,
+            config.startHour, config.startMinute, config.endHour, config.endMinute
+        )
+    }
+
     fun evaluate(
         config: SleepScheduleConfig,
         requireNetworkForStep: Boolean = false
