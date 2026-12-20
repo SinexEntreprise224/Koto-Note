@@ -435,6 +435,27 @@ class PlayerController(private val context: Context) {
         }
     }
 
+    /**
+     * Répercute sur le lecteur toute modification de la bibliothèque (identification en arrière-plan, édition,
+     * fusion…) : le morceau en cours et la liste « à suivre » affichent toujours les infos à jour.
+     */
+    fun syncFromLibrary(library: List<TrackEntity>) {
+        if (currentTracksById.isEmpty()) return
+        var changed = false
+        var currentUpdated: TrackEntity? = null
+        val currentId = _uiState.value.currentTrack?.id
+        for (fresh in library) {
+            val known = currentTracksById[fresh.id] ?: continue
+            if (known != fresh) {
+                currentTracksById = currentTracksById + (fresh.id to fresh)
+                changed = true
+                if (fresh.id == currentId) currentUpdated = fresh
+            }
+        }
+        if (!changed) return
+        currentUpdated?.let { updateActiveTrackMetadata(it) } ?: refreshUpNext()
+    }
+
     fun togglePlayPause() {
         val controller = mediaController ?: return
         if (controller.isPlaying) controller.pause() else controller.play()

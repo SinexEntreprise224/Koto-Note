@@ -404,6 +404,10 @@ class KotoNoteViewModel(application: Application) : AndroidViewModel(application
                 lastPositionMs = savedUi.playback.lastPositionMs
             )
         }
+        // Le lecteur suit la base : une identification ou une édition met à jour la page de lecture sans changer de morceau.
+        viewModelScope.launch {
+            repo.activeTracksFlow.collect { playerController.syncFromLibrary(it) }
+        }
         // Lightweight structural profile sync ONLY when entity metadata changes (never on playback ticks!)
         viewModelScope.launch {
             repo.activeTracksFlow
