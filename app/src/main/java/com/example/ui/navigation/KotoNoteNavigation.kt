@@ -554,7 +554,7 @@ fun KotoNoteAppScaffold(
                             composable<PlayerRoute> {
                                 val favoriteTrackIds by viewModel.favoriteTrackIds.collectAsStateWithLifecycle()
                                 val persistedUiState by viewModel.persistedUiState.collectAsStateWithLifecycle()
-                                val playerQueueItems by viewModel.queueItems.collectAsStateWithLifecycle()
+                                val playerUpNext by viewModel.upNext.collectAsStateWithLifecycle()
                                 PlayerScreen(
                                     playback = playback,
                                     progressFlow = viewModel.playbackProgressState,
@@ -587,8 +587,9 @@ fun KotoNoteAppScaffold(
                                     onImportSyncedLyrics = viewModel::requestImportLyrics,
                                     onEditLyricLine = viewModel::updateLyricLine,
                                     onDeleteLyricLine = viewModel::deleteLyricLine,
-                                    queueItems = playerQueueItems,
-                                    onPlayQueueAt = viewModel::playFromQueueIndex,
+                                    upNext = playerUpNext,
+                                    onPlayUpNext = viewModel.playerController::playUpNext,
+                                    onRemoveUpNext = viewModel.playerController::removeUpNext,
                                     onOpenArtist = viewModel::openArtistPage,
                                     onOpenWork = { workName, category ->
                                         if (category != null) {

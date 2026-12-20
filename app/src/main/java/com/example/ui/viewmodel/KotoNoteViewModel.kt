@@ -99,6 +99,9 @@ class KotoNoteViewModel(application: Application) : AndroidViewModel(application
 
     val playbackProgressState: StateFlow<PlaybackProgressState> = playerController.progressState
 
+    /** La vraie liste « à suivre » du lecteur (et non la file d'attente enregistrée). */
+    val upNext: StateFlow<List<com.example.player.UpNextEntry>> = playerController.upNext
+
     val persistedUiState: StateFlow<PersistedUiState> = prefsStore.uiSettingsFlow
         .stateIn(viewModelScope, SharingStarted.Eagerly, PersistedUiState())
 

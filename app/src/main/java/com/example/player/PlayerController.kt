@@ -47,6 +47,9 @@ data class PlaybackUiState(
     val sleepTimerStopAtEndOfTrack: Boolean = false
 )
 
+/** Un morceau de la vraie liste de lecture du lecteur ; [windowIndex] sert à y sauter ou à l'en retirer. */
+data class UpNextEntry(val windowIndex: Int, val track: TrackEntity)
+
 class PlayerController(private val context: Context) {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -88,6 +91,45 @@ class PlayerController(private val context: Context) {
 
     private val _uiState = MutableStateFlow(PlaybackUiState())
     val uiState: StateFlow<PlaybackUiState> = _uiState.asStateFlow()
+
+    private val _upNext = MutableStateFlow<List<UpNextEntry>>(emptyList())
+
+    /** Ce qui va vraiment être lu après le morceau courant, dans l'ordre de lecture (aléatoire et répétition compris). */
+    val upNext: StateFlow<List<UpNextEntry>> = _upNext.asStateFlow()
+
+    private fun refreshUpNext(controller: MediaController? = mediaController) {
+        val c = controller ?: return
+        val timeline = c.currentTimeline
+        val current = c.currentMediaItemIndex
+        if (timeline.isEmpty || current < 0) {
+            _upNext.value = emptyList()
+            return
+        }
+        val repeat = if (c.repeatMode == Player.REPEAT_MODE_ALL) Player.REPEAT_MODE_ALL else Player.REPEAT_MODE_OFF
+        val out = ArrayList<UpNextEntry>()
+        var idx = timeline.getNextWindowIndex(current, repeat, c.shuffleModeEnabled)
+        val window = androidx.media3.common.Timeline.Window()
+        while (idx != androidx.media3.common.C.INDEX_UNSET && idx != current && out.size < timeline.windowCount) {
+            val id = timeline.getWindow(idx, window).mediaItem.mediaId.toLongOrNull()
+            currentTracksById[id]?.let { out += UpNextEntry(idx, it) }
+            idx = timeline.getNextWindowIndex(idx, repeat, c.shuffleModeEnabled)
+        }
+        _upNext.value = out
+    }
+
+    fun playUpNext(entry: UpNextEntry) {
+        val c = mediaController ?: return
+        if (entry.windowIndex !in 0 until c.mediaItemCount) return
+        c.seekToDefaultPosition(entry.windowIndex)
+        c.play()
+    }
+
+    fun removeUpNext(entry: UpNextEntry) {
+        val c = mediaController ?: return
+        if (entry.windowIndex in 0 until c.mediaItemCount && entry.windowIndex != c.currentMediaItemIndex) {
+            c.removeMediaItem(entry.windowIndex)
+        }
+    }
 
     private val _progressState = MutableStateFlow(PlaybackProgressState())
     val progressState: StateFlow<PlaybackProgressState> = _progressState.asStateFlow()
@@ -141,6 +183,7 @@ class PlayerController(private val context: Context) {
                 val trackId = mediaItem?.mediaId?.toLongOrNull()
                 val track = trackId?.let { currentTracksById[it] }
                 updateCurrentTrackState(track, controller)
+                refreshUpNext(controller)
                 val naturalEnd = reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
                     reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT
                 if (naturalEnd && _uiState.value.sleepTimerStopAtEndOfTrack) {
@@ -180,7 +223,12 @@ class PlayerController(private val context: Context) {
                 }
             }
 
+            override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
+                refreshUpNext(controller)
+            }
+
             override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+                refreshUpNext(controller)
                 desiredShuffleEnabled = shuffleModeEnabled
                 _uiState.update { it.copy(shuffleEnabled = shuffleModeEnabled) }
                 emitPersistPlaybackPrefs()
@@ -188,6 +236,7 @@ class PlayerController(private val context: Context) {
             }
 
             override fun onRepeatModeChanged(repeatMode: Int) {
+                refreshUpNext(controller)
                 desiredRepeatMode = repeatMode
                 _uiState.update { it.copy(repeatMode = repeatMode) }
                 emitPersistPlaybackPrefs()
@@ -206,6 +255,7 @@ class PlayerController(private val context: Context) {
         controller.shuffleModeEnabled = desiredShuffleEnabled
         controller.repeatMode = desiredRepeatMode
         controller.setPlaybackSpeed(desiredPlaybackSpeed)
+        refreshUpNext(controller)
         _uiState.update {
             it.copy(
                 shuffleEnabled = desiredShuffleEnabled,
@@ -369,6 +419,7 @@ class PlayerController(private val context: Context) {
 
     fun updateActiveTrackMetadata(updated: TrackEntity) {
         currentTracksById = currentTracksById + (updated.id to updated)
+        refreshUpNext()
         if (_uiState.value.currentTrack?.id == updated.id) {
             val lrcLines = LrcParser.parse(updated.syncedLyricsLrc)
             val activeIdx = LrcParser.findActiveLineIndex(lrcLines, _progressState.value.positionMs)

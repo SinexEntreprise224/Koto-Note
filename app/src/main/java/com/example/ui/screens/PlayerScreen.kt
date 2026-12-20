@@ -25,6 +25,7 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -48,6 +49,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Favorite
@@ -165,8 +167,9 @@ fun PlayerScreen(
     onDeleteLyricLine: (TrackEntity, Int) -> Unit = { _, _ -> },
     onOpenArtist: (String) -> Unit = {},
     onOpenWork: (String, WorkCategory?) -> Unit = { _, _ -> },
-    queueItems: List<com.example.data.local.QueueItemWithTrack> = emptyList(),
-    onPlayQueueAt: (Int) -> Unit = {},
+    upNext: List<com.example.player.UpNextEntry> = emptyList(),
+    onPlayUpNext: (com.example.player.UpNextEntry) -> Unit = {},
+    onRemoveUpNext: (com.example.player.UpNextEntry) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val track = playback.currentTrack
@@ -233,12 +236,69 @@ fun PlayerScreen(
                 }
             }
         } else {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 20.dp)
-                .padding(top = 8.dp, bottom = 12.dp)
-        ) {
+        val landscape = androidx.compose.ui.platform.LocalConfiguration.current.orientation ==
+            android.content.res.Configuration.ORIENTATION_LANDSCAPE
+        // En paysage, le panneau de droite ne montre jamais « pochette seule » : la pochette est déjà à gauche.
+        val shownPanel = if (landscape && panel == PlayerPanel.COVER) PlayerPanel.LYRICS else panel
+        val playerPills: @Composable (Boolean) -> Unit = { compact ->
+                Row(
+                    modifier = if (compact) Modifier else Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = if (compact) Arrangement.spacedBy(6.dp) else Arrangement.SpaceBetween
+                ) {
+                    listOf(
+                        Triple(PlayerPanel.LYRICS, Icons.Rounded.Subject, "Paroles"),
+                        Triple(PlayerPanel.KARAOKE, Icons.Rounded.Mic, "Karaoké"),
+                        Triple(PlayerPanel.EQUALIZER, Icons.Rounded.Tune, "Égaliseur")
+                    ).forEach { (target, icon, label) ->
+                        val selected = panel == target
+                        Row(
+                            modifier = Modifier
+                                .height(40.dp)
+                                .clip(CircleShape)
+                                .background(if (selected) white else white.copy(alpha = 0.12f))
+                                .clickable {
+                                    panel = if (selected) PlayerPanel.COVER else target
+                                    onSelectTab(
+                                        when (panel) {
+                                            PlayerPanel.LYRICS -> 1
+                                            PlayerPanel.KARAOKE -> 2
+                                            else -> 0
+                                        }
+                                    )
+                                }
+                                .padding(horizontal = 11.dp)
+                                .testTag(
+                                    when (target) {
+                                        PlayerPanel.LYRICS -> "player_tab_1"
+                                        PlayerPanel.KARAOKE -> "player_panel_karaoke"
+                                        else -> "player_panel_equalizer"
+                                    }
+                                ),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                icon,
+                                contentDescription = label,
+                                tint = if (selected) androidx.compose.ui.graphics.Color(0xFF0B0C0E) else white,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            if (selected && !compact) {
+                                Text(
+                                    label,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = androidx.compose.ui.graphics.Color(0xFF0B0C0E),
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
+                }
+        }
+        val headerBlock: @Composable ColumnScope.() -> Unit = {
             // En-tête : chevron rond, « Lecture en cours » + contexte, menu ⋯
             Row(
                 modifier = Modifier.fillMaxWidth().height(48.dp),
@@ -248,13 +308,13 @@ fun PlayerScreen(
                 PlayerCircleButton(onClick = onBack, tag = "player_back_btn", description = "Fermer le lecteur") {
                     Icon(Icons.Rounded.KeyboardArrowDown, null, tint = white, modifier = Modifier.size(26.dp))
                 }
-                if (isKaraoke) {
+                if (isKaraoke || landscape) {
                     Row(
                         modifier = Modifier.weight(1f),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        com.example.ui.components.TrackCoverArt(track = track, size = 40.dp, cornerRadius = 9.dp)
+                        if (!landscape) com.example.ui.components.TrackCoverArt(track = track, size = 40.dp, cornerRadius = 9.dp)
                         Column {
                             Text(track.title, fontSize = 15.sp, fontWeight = FontWeight.Bold, color = white, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(track.artist, fontSize = 13.sp, color = white.copy(alpha = 0.70f), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -277,6 +337,7 @@ fun PlayerScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
+                if (landscape) playerPills(true)
                 Box {
                     IconButton(onClick = { showMoreMenu = true }, modifier = Modifier.size(40.dp).testTag("player_more_btn")) {
                         Icon(Icons.Rounded.MoreHoriz, contentDescription = "Plus", tint = white, modifier = Modifier.size(22.dp))
@@ -313,9 +374,9 @@ fun PlayerScreen(
                             modifier = Modifier.testTag("player_seek_forward_10s_btn")
                         )
                         androidx.compose.material3.DropdownMenuItem(
-                            text = { Text("File d'attente") },
+                            text = { Text("À suivre") },
                             leadingIcon = { Icon(Icons.AutoMirrored.Rounded.QueueMusic, null) },
-                            onClick = { showMoreMenu = false; onOpenQueue() },
+                            onClick = { showMoreMenu = false; panel = PlayerPanel.QUEUE; onSelectTab(0) },
                             modifier = Modifier.testTag("player_queue_btn")
                         )
                         androidx.compose.material3.DropdownMenuItem(
@@ -328,9 +389,11 @@ fun PlayerScreen(
                 }
             }
 
+        }
+        val bodyBlock: @Composable ColumnScope.() -> Unit = {
             // Corps : pochette, paroles ou détails (comme les panneaux de Downtify)
             when {
-                panel == PlayerPanel.LYRICS || panel == PlayerPanel.KARAOKE -> {
+                shownPanel == PlayerPanel.LYRICS || shownPanel == PlayerPanel.KARAOKE -> {
                     val lines = remember(playback.parsedLrcLines, track.syncedLyricsLrc) {
                         playback.parsedLrcLines.ifEmpty {
                             SyncedLyricsCodec.parseSynced(track.syncedLyricsLrc)
@@ -342,7 +405,8 @@ fun PlayerScreen(
                         progressFlow = progressFlow,
                         fallbackPositionMs = playback.positionMs,
                         fallbackActiveIndex = playback.activeLyricIndex,
-                        lyricsAppearance = if (isKaraoke) KaraokeStageStyle else KaraokeLyricsStyle,
+                        lyricsAppearance = (if (isKaraoke) KaraokeStageStyle else KaraokeLyricsStyle).let { if (landscape) it.copy(fontSizeSp = it.fontSizeSp * 0.72f) else it },
+                        compact = landscape,
                         karaoke = isKaraoke,
                         showExportFormatMenu = showExportFormatMenu,
                         onToggleExportFormatMenu = { showExportFormatMenu = it },
@@ -357,24 +421,25 @@ fun PlayerScreen(
                     )
                 }
 
-                panel == PlayerPanel.QUEUE -> {
+                shownPanel == PlayerPanel.QUEUE -> {
                     PlayerQueuePanel(
-                        items = queueItems,
-                        currentTrackId = track.id,
-                        onPlayAt = onPlayQueueAt,
+                        items = upNext,
+                        current = track,
+                        onPlayAt = onPlayUpNext,
+                        onRemove = onRemoveUpNext,
                         onOpenFullQueue = onOpenQueue,
                         modifier = Modifier.weight(1f).fillMaxWidth()
                     )
                 }
 
-                panel == PlayerPanel.EQUALIZER -> {
+                shownPanel == PlayerPanel.EQUALIZER -> {
                     PlayerEqualizerPanel(
                         accent = accentSoft,
                         modifier = Modifier.weight(1f).fillMaxWidth()
                     )
                 }
 
-                panel == PlayerPanel.DETAILS -> {
+                shownPanel == PlayerPanel.DETAILS -> {
                     PlayerDetailsPanel(
                         track = track,
                         onOpenIdentify = onOpenIdentify,
@@ -535,7 +600,8 @@ fun PlayerScreen(
                 }
             }
 
-            // Pied : barre de lecture, commandes, extras
+        }
+        val footerBlock: @Composable () -> Unit = {
             Column(modifier = Modifier.fillMaxWidth()) {
                 PlayerSeekSection(
                     progressFlow = progressFlow,
@@ -598,68 +664,51 @@ fun PlayerScreen(
                     }
                 }
 
-                Spacer(Modifier.height(12.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+            }
+        }
+        if (landscape) {
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 20.dp)
+                    .padding(top = 8.dp, bottom = 10.dp)
+            ) {
+                androidx.compose.foundation.layout.BoxWithConstraints(
+                    modifier = Modifier.weight(0.38f).fillMaxHeight().padding(end = 16.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    listOf(
-                        Triple(PlayerPanel.LYRICS, Icons.Rounded.Subject, "Paroles"),
-                        Triple(PlayerPanel.KARAOKE, Icons.Rounded.Mic, "Karaoké"),
-                        Triple(PlayerPanel.QUEUE, Icons.AutoMirrored.Rounded.QueueMusic, "À suivre"),
-                        Triple(PlayerPanel.DETAILS, Icons.Rounded.Info, "Détails"),
-                        Triple(PlayerPanel.EQUALIZER, Icons.Rounded.Tune, "Égaliseur")
-                    ).forEach { (target, icon, label) ->
-                        val selected = panel == target
-                        Row(
-                            modifier = Modifier
-                                .height(40.dp)
-                                .clip(CircleShape)
-                                .background(if (selected) white else white.copy(alpha = 0.12f))
-                                .clickable {
-                                    panel = if (selected) PlayerPanel.COVER else target
-                                    onSelectTab(
-                                        when (panel) {
-                                            PlayerPanel.LYRICS -> 1
-                                            PlayerPanel.KARAOKE -> 2
-                                            else -> 0
-                                        }
-                                    )
-                                }
-                                .padding(horizontal = 11.dp)
-                                .testTag(
-                                    when (target) {
-                                        PlayerPanel.LYRICS -> "player_tab_1"
-                                        PlayerPanel.KARAOKE -> "player_panel_karaoke"
-                                        PlayerPanel.QUEUE -> "player_panel_queue"
-                                        PlayerPanel.DETAILS -> "player_panel_details"
-                                        else -> "player_panel_equalizer"
-                                    }
-                                ),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                icon,
-                                contentDescription = label,
-                                tint = if (selected) androidx.compose.ui.graphics.Color(0xFF0B0C0E) else white,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            if (selected) {
-                                Text(
-                                    label,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = androidx.compose.ui.graphics.Color(0xFF0B0C0E),
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
+                    val coverSide = minOf(maxWidth, maxHeight).coerceAtLeast(120.dp)
+                    com.example.ui.components.TrackCoverArt(
+                        track = track,
+                        size = coverSide,
+                        cornerRadius = 18.dp,
+                        modifier = Modifier
+                            .semantics {
+                                contentDescription = if (playback.isPlaying) "Pochette de ${track.title}" else "Pochette de ${track.title} (en pause)"
                             }
-                        }
-                    }
+                            .clip(RoundedCornerShape(18.dp))
+                            .clickable(onClick = onTogglePlayPause)
+                            .testTag("player_cover_artwork")
+                    )
                 }
+                Column(modifier = Modifier.weight(0.62f).fillMaxHeight()) {
+                    headerBlock()
+                    bodyBlock()
+                    footerBlock()
+                }
+            }
+        } else {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 20.dp)
+                    .padding(top = 8.dp, bottom = 12.dp)
+            ) {
+                headerBlock()
+                bodyBlock()
+                footerBlock()
+                Spacer(Modifier.height(12.dp))
+                playerPills(false)
             }
         }
         }
@@ -930,7 +979,7 @@ private fun PlayerBackdrop(track: TrackEntity?, tint: androidx.compose.ui.graphi
             androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize().clipToBounds()) {
                 com.example.ui.components.TrackCoverArt(
                     track = track,
-                    size = maxHeight,
+                    size = maxOf(maxWidth, maxHeight),
                     cornerRadius = 0.dp,
                     modifier = Modifier
                         .align(Alignment.Center)
@@ -992,9 +1041,10 @@ private val KaraokeStageStyle = LyricsAppearanceConfig(fontSizeSp = 30f, lineSpa
 
 @Composable
 private fun PlayerQueuePanel(
-    items: List<com.example.data.local.QueueItemWithTrack>,
-    currentTrackId: Long,
-    onPlayAt: (Int) -> Unit,
+    items: List<com.example.player.UpNextEntry>,
+    current: TrackEntity,
+    onPlayAt: (com.example.player.UpNextEntry) -> Unit,
+    onRemove: (com.example.player.UpNextEntry) -> Unit,
     onOpenFullQueue: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1004,7 +1054,7 @@ private fun PlayerQueuePanel(
             Column(modifier = Modifier.weight(1f)) {
                 Text("À suivre", fontFamily = com.example.ui.theme.SoraFontFamily, fontWeight = FontWeight.Bold, fontSize = 22.sp, color = white)
                 val totalMin = items.sumOf { it.track.durationMs } / 60000
-                Text("${items.size} morceaux · $totalMin min", fontSize = 13.sp, color = white.copy(alpha = 0.6f))
+                Text("${items.size} morceaux · $totalMin min", fontSize = 13.sp, color = white.copy(alpha = 0.6f), modifier = Modifier.testTag("player_up_next_count"))
             }
             Text(
                 "Gérer",
@@ -1015,37 +1065,54 @@ private fun PlayerQueuePanel(
             )
         }
         Spacer(Modifier.height(8.dp))
-        if (items.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("La file d'attente est vide.", color = white.copy(alpha = 0.6f))
+        androidx.compose.foundation.lazy.LazyColumn(modifier = Modifier.fillMaxSize().testTag("player_queue_list")) {
+            item(key = "now") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(white.copy(alpha = 0.10f))
+                        .padding(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    com.example.ui.components.TrackCoverArt(track = current, size = 44.dp, cornerRadius = 8.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("EN COURS", fontSize = 10.sp, letterSpacing = 1.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                        Text(current.title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = white, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(current.artist, fontSize = 13.sp, color = white.copy(alpha = 0.6f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
             }
-        } else {
-            androidx.compose.foundation.lazy.LazyColumn(modifier = Modifier.fillMaxSize().testTag("player_queue_list")) {
-                itemsIndexed(items, key = { _, it -> it.queueItem.queueId }) { index, item ->
-                    val current = item.track.id == currentTrackId
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (current) white.copy(alpha = 0.10f) else androidx.compose.ui.graphics.Color.Transparent)
-                            .clickable { onPlayAt(index) }
-                            .padding(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        com.example.ui.components.TrackCoverArt(track = item.track, size = 44.dp, cornerRadius = 8.dp)
-                        Spacer(Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                item.track.title,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (current) MaterialTheme.colorScheme.primary else white,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(item.track.artist, fontSize = 13.sp, color = white.copy(alpha = 0.6f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
-                        Text(formatDurationMs(item.track.durationMs), fontSize = 12.sp, color = white.copy(alpha = 0.55f))
+            if (items.isEmpty()) {
+                item(key = "empty") {
+                    Text(
+                        "Rien à suivre après ce morceau.",
+                        color = white.copy(alpha = 0.6f),
+                        modifier = Modifier.fillMaxWidth().padding(24.dp).testTag("player_up_next_empty"),
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+            itemsIndexed(items, key = { _, e -> e.windowIndex }) { index, entry ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable { onPlayAt(entry) }
+                        .padding(8.dp)
+                        .testTag("player_up_next_row_$index"),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    com.example.ui.components.TrackCoverArt(track = entry.track, size = 44.dp, cornerRadius = 8.dp)
+                    Spacer(Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(entry.track.title, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = white, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(entry.track.artist, fontSize = 13.sp, color = white.copy(alpha = 0.6f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Text(formatDurationMs(entry.track.durationMs), fontSize = 12.sp, color = white.copy(alpha = 0.55f))
+                    IconButton(onClick = { onRemove(entry) }, modifier = Modifier.size(36.dp).testTag("player_up_next_remove_$index")) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Retirer de la liste", tint = white.copy(alpha = 0.6f), modifier = Modifier.size(18.dp))
                     }
                 }
             }
@@ -1321,6 +1388,7 @@ private fun PlayerKaraokeLyricsPane(
     fallbackActiveIndex: Int,
     lyricsAppearance: LyricsAppearanceConfig,
     karaoke: Boolean = false,
+    compact: Boolean = false,
     showExportFormatMenu: Boolean,
     onToggleExportFormatMenu: (Boolean) -> Unit,
     onImportSyncedLyrics: () -> Unit,
@@ -1350,7 +1418,7 @@ private fun PlayerKaraokeLyricsPane(
     }
 
     Column(modifier = modifier) {
-        if (!karaoke) Row(
+        if (!karaoke && !compact) Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(vertical = 4.dp),
