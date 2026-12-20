@@ -230,6 +230,7 @@ class MainActivity : ComponentActivity() {
             }
 
             KotoNoteTheme {
+                com.example.ui.components.BatteryBackgroundPrompt(enabled = hasAudioPermission)
                 KotoNoteAppScaffold(
                     viewModel = viewModel,
                     hasAudioPermission = hasAudioPermission,
